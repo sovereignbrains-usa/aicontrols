@@ -446,6 +446,20 @@ bool HasFileActions(const FeedItem& item) {
            JsonStr(item.input, "on").empty();
 }
 
+// A tool that writes a file. A shell that happens to write does not count: a directory listing would keep a
+// read-only loop going.
+bool IsProjectWrite(const std::string& tool) {
+    return tool == "write_file" || tool == "edit_file" || tool == "search_replace" || tool == "write";
+}
+
+// A write of this message that the turn must not kill: the card is still waiting, or the call has not finished.
+bool WriteStillRunning(const std::vector<FeedItem>& feed) {
+    return std::ranges::any_of(feed, [](const FeedItem& item) {
+        return item.kind == Kind::Approval && IsProjectWrite(item.tool) &&
+               (item.verdict == Verdict::Pending || (item.verdict == Verdict::Allowed && !item.done));
+    });
+}
+
 // ... and the file, a relative path being the chat folder's (as the tools resolve it).
 std::wstring WrittenFile(const FeedItem& item, const std::wstring& workspace) {
     if (!item.made.empty()) {
@@ -1992,6 +2006,9 @@ private:
         WPARAM generation = 0;
         bool running = false;
         bool busy = false;
+        bool stopAsked = false;  // Stop, or the double-compact halt: that turn's bare error is this, not a failure
+        int turnCompacts = 0;    // compact_boundary events since the user message went
+        bool turnWrote = false;  // a file tool of that message finished without an error
         bool stateEvents = false;
         std::string sessionId;
         std::wstring title;
@@ -2309,6 +2326,8 @@ private:
     bool running_ = false;
     bool busy_ = false;
     bool stopAsked_ = false;  // Stop was pressed: the turn's bare "error_during_execution" is his doing, not a failure
+    int turnCompacts_ = 0;    // compact_boundary events since the user message went
+    bool turnWrote_ = false;  // a file tool of that message finished without an error
     bool stateEvents_ = false;  // the CLI reports its session state; else a result ends the turn
     std::string sessionId_;
     std::wstring title_;
@@ -15056,6 +15075,9 @@ void ChatWindow::ResetChat() {
     runner_->agent->Stop();
     running_ = false;
     busy_ = false;
+    stopAsked_ = false;
+    turnCompacts_ = 0;
+    turnWrote_ = false;
     if (readingArchive_) {
         readingArchive_.reset();
         if (input_ != nullptr) {
@@ -15090,6 +15112,9 @@ void ChatWindow::SwapChat(Parked& chat) {
     swap(generation_, chat.generation);
     swap(running_, chat.running);
     swap(busy_, chat.busy);
+    swap(stopAsked_, chat.stopAsked);
+    swap(turnCompacts_, chat.turnCompacts);
+    swap(turnWrote_, chat.turnWrote);
     swap(stateEvents_, chat.stateEvents);
     swap(sessionId_, chat.sessionId);
     swap(title_, chat.title);
@@ -15447,6 +15472,8 @@ void ChatWindow::Submit() {
         }
     }
     runner_->agent->SendUserContent(std::move(content));
+    turnCompacts_ = 0;  // this message starts its own count; one that joins a live turn does too
+    turnWrote_ = false;
     Add(Kind::User, std::move(shown));
     feed_.back().images = std::move(images);
     WarnLimits();
@@ -15483,7 +15510,7 @@ void ChatWindow::OnClaude(const Json& message) {
         } else if (subtype == "status" && JsonStr(message, "status") == "compact_failed") {
             Flash(L"Сжать чат не вышло — идём дальше как есть", 8000);
         } else if (subtype == "compact_boundary") {
-            // A long chat is summed up (Claude --autocompact 150k, Grok at ~100k): later turns read the summary.
+            // A long chat is summed up (Claude --autocompact 150k, Grok at ~166k): later turns read the summary.
             const Json& meta = JsonAt(message, "compact_metadata");
             const Json& before = JsonAt(meta, "pre_tokens");
             const Json& after = JsonAt(meta, "post_tokens");
@@ -15491,6 +15518,14 @@ void ChatWindow::OnClaude(const Json& message) {
                                   ? std::format(L"Чат сжат: {} тыс. токенов → {} тыс.; дальше {} помнит начало по сводке",
                                                 before.get<long long>() / 1000, std::max(1LL, after.get<long long>() / 1000), AgentName())
                                   : L"Чат сжат: дальше " + AgentName() + L" помнит начало по сводке");
+            // One message summed twice, with nothing written, is the read loop (30.11.2026: a turn re-read the
+            // same file until the window filled, and the unwritten work was gone). Stop that turn. A write still
+            // waiting on a card, or already running, is left to finish. One successful write keeps the turn going.
+            if (++turnCompacts_ >= 2 && !turnWrote_ && !WriteStillRunning(feed_)) {
+                Add(Kind::Notice, L"Ход остановлен: чат сжался дважды за это сообщение, а файл так и не записан. "
+                                  L"Напишите ещё раз.");
+                StopTurn();
+            }
         }
     } else if (type == "stream_event") {
         const Json& event = JsonAt(message, "event");
@@ -15798,6 +15833,9 @@ void ChatWindow::OnToolResult(const Json& block) {
         item.outputError = JsonAt(block, "is_error").is_boolean() && JsonAt(block, "is_error").get<bool>();
         item.done = true;
         item.layout.reset();
+        if (!item.outputError && IsProjectWrite(item.tool)) {
+            turnWrote_ = true;  // this message wrote a file: a later compact does not stop the turn
+        }
         if (GrokOwnTool(item.tool)) {
             SettleGrokTool(item);
         }
@@ -15912,6 +15950,8 @@ void ChatWindow::OnClaudeExit(const ExitInfo& exit) {
             }
             content.push_back(Json{{"type", "text"}, {"text", ToUtf8(retry)}});
             runner_->agent->SendUserContent(std::move(content));
+            turnCompacts_ = 0;
+            turnWrote_ = false;
             busy_ = true;
         }
         return;

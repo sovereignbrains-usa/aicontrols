@@ -285,13 +285,14 @@ void GrokProcess::Start(const ClaudeOptions& options, MessageHandler onMessage, 
     cmd += L" stdio";
 
     // web_fetch is off in grok.exe unless asked for.
-    // Compact at 40% of the 256k window (~100k tokens), not the CLI's 85% (~205k). Measured 09.11.2026: a call
+    // Compact at 65% of the 256k window (~166k tokens), not the CLI's 85% (~205k). Measured 09.11.2026: a call
     // stays near 6–12 s through ~55k tokens and is 15–21 s by 76–90k, and a week of chats spent most of its
-    // prompt mass above 80k. Claude's 150k cap would have cut only ~7% of that. grok 1.0.76 reads this variable
-    // (0–100; anything else is ignored). The model's real window stays 256k.
+    // prompt mass above 80k. Claude's 150k cap would have cut only ~7% of that. 40% (~100k) filled the window
+    // before a turn could write (30.11.2026). 65% stays under ~205k, so one turn can write before the first
+    // summary. grok 1.0.76 reads this variable (0–100; anything else is ignored). The model's real window stays 256k.
     std::vector<std::pair<std::wstring, std::wstring>> overrides = {{L"NO_COLOR", L"1"},
                                                                     {L"GROK_WEB_FETCH", L"1"},
-                                                                    {L"GROK_AUTO_COMPACT_THRESHOLD_PERCENT", L"40"}};
+                                                                    {L"GROK_AUTO_COMPACT_THRESHOLD_PERCENT", L"65"}};
     if (!options.proxy.empty()) {
         overrides.insert(overrides.end(), {{L"HTTPS_PROXY", options.proxy},
                                            {L"HTTP_PROXY", options.proxy},
