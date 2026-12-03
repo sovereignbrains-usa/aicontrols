@@ -2693,6 +2693,17 @@ LRESULT CALLBACK ChatWindow::InputProc(HWND hwnd, UINT message, WPARAM wParam, L
     if (message == WM_KILLFOCUS) {
         reinterpret_cast<ChatWindow*>(self)->StopInputCaret(hwnd);
     }
+    // What this paint repaints: the placeholder is drawn only there. Drawn over the whole line, its letters stood
+    // on themselves each time the caret blinked (that repaints only the caret's strip), and the transparent
+    // ClearType edges piled up into thick, smeared letters within seconds (03.12.2026, his screenshot).
+    HRGN painted = nullptr;
+    if (message == WM_PAINT) {
+        painted = CreateRectRgn(0, 0, 0, 0);
+        if (painted != nullptr && GetUpdateRgn(hwnd, painted, FALSE) == ERROR) {
+            DeleteObject(painted);
+            painted = nullptr;
+        }
+    }
     const LRESULT result = DefSubclassProc(hwnd, message, wParam, lParam);
     switch (message) {  // what may have scrolled it: the bar beside it follows
     case WM_LBUTTONUP:
@@ -2720,9 +2731,10 @@ LRESULT CALLBACK ChatWindow::InputProc(HWND hwnd, UINT message, WPARAM wParam, L
     if (GetFocus() == hwnd) {
         reinterpret_cast<ChatWindow*>(self)->FitCaret(hwnd, message == WM_PAINT);
     }
-    if (message == WM_PAINT && GetWindowTextLengthW(hwnd) == 0) {
+    if (message == WM_PAINT && GetWindowTextLengthW(hwnd) == 0 && painted != nullptr) {
         const auto* window = reinterpret_cast<const ChatWindow*>(self);
         HDC dc = GetDC(hwnd);
+        SelectClipRgn(dc, painted);  // client coordinates, as the DC's
         RECT area{};
         SendMessageW(hwnd, EM_GETRECT, 0, reinterpret_cast<LPARAM>(&area));
         area.left += MulDiv(3, static_cast<int>(GetDpiForWindow(hwnd)), 96);  // clear of the caret standing at its start
@@ -2733,7 +2745,11 @@ LRESULT CALLBACK ChatWindow::InputProc(HWND hwnd, UINT message, WPARAM wParam, L
         DrawTextW(dc, window->readingArchive_ ? L"Архив · только чтение" : L"Опиши задачу или задай вопрос", -1, &area,
                   DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
         SelectObject(dc, old);
+        SelectClipRgn(dc, nullptr);
         ReleaseDC(hwnd, dc);
+    }
+    if (painted != nullptr) {
+        DeleteObject(painted);
     }
     if (message == WM_PAINT) {
         reinterpret_cast<ChatWindow*>(self)->PaintInputCaret(hwnd);
