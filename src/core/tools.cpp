@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <cstddef>
@@ -1021,10 +1022,235 @@ ToolSummary SummarizeHere(const std::string& name, const Json& input) {
         return {name == "image_to_video" ? L"Видео из картинки" : L"Видео по образцам",
                 prompt + SourcePictures(input) + Shape(input)};
     }
+    if (name == "Workflow") {
+        std::wstring about = WorkflowDescription(input);
+        if (about.empty()) {
+            about = ToWide(Truncated(StringArg(input, "script"), 600));
+        }
+        return {L"Ultracode", std::move(about)};
+    }
     return {ToWide(name), ToWide(Truncated(input.dump(-1, ' ', false, Json::error_handler_t::replace), 800))};
 }
 
+// The string value after `key:` in a JS object literal ('…', "…" or `…`), its escapes undone; empty if none.
+std::string ScriptString(std::string_view script, std::string_view key) {
+    for (size_t at = script.find(key); at != std::string_view::npos; at = script.find(key, at + 1)) {
+        const bool own = at == 0 || !(std::isalnum(static_cast<unsigned char>(script[at - 1])) || script[at - 1] == '_');
+        size_t i = at + key.size();
+        while (i < script.size() && (script[i] == ' ' || script[i] == '\t')) {
+            ++i;
+        }
+        if (!own || i >= script.size() || script[i] != ':') {
+            continue;
+        }
+        ++i;
+        while (i < script.size() && (script[i] == ' ' || script[i] == '\t' || script[i] == '\n' || script[i] == '\r')) {
+            ++i;
+        }
+        if (i >= script.size() || (script[i] != '\'' && script[i] != '"' && script[i] != '`')) {
+            continue;
+        }
+        const char quote = script[i++];
+        std::string value;
+        for (; i < script.size() && script[i] != quote; ++i) {
+            if (script[i] == '\\' && i + 1 < script.size()) {
+                const char next = script[++i];
+                value += next == 'n' ? '\n' : next == 't' ? '\t' : next;
+            } else {
+                value += script[i];
+            }
+        }
+        return value;
+    }
+    return {};
+}
+
 }  // namespace
+
+std::wstring WorkflowDescription(const Json& input) {
+    const std::string script = StringArg(input, "script");
+    const size_t meta = script.find("meta");
+    if (meta != std::string::npos) {
+        const std::string_view rest = std::string_view(script).substr(meta);
+        if (std::string about = ScriptString(rest, "description"); !about.empty()) {
+            return ToWide(Truncated(about, 400));
+        }
+        if (std::string name = ScriptString(rest, "name"); !name.empty()) {
+            return ToWide(name);
+        }
+    }
+    if (const std::string path = StringArg(input, "scriptPath"); !path.empty()) {
+        return L"повтор: " + std::filesystem::path(ToWide(path)).filename().wstring();
+    }
+    return {};
+}
+
+std::wstring WorkflowTally(long long agents, long long toolUses, long long tokens, long long ms) {
+    std::wstring tally;
+    const auto add = [&](std::wstring part) { tally += (tally.empty() ? L"" : L" · ") + part; };
+    if (agents > 0) {
+        add(std::format(L"агентов: {}", agents));
+    }
+    if (toolUses > 0) {
+        add(std::format(L"вызовов: {}", toolUses));
+    }
+    if (tokens > 0) {
+        if (tokens < 1000) {
+            add(std::format(L"токенов: {}", tokens));
+        } else {
+            const bool million = tokens >= 1'000'000;
+            const long long tenths = (tokens + (million ? 50'000 : 50)) / (million ? 100'000 : 100);
+            add(std::format(L"токенов: {},{} {}", tenths / 10, tenths % 10, million ? L"млн" : L"тыс."));
+        }
+    }
+    if (ms > 0) {
+        const long long seconds = std::max(1LL, (ms + 500) / 1000);
+        add(seconds < 60 ? std::format(L"{} с", seconds) : std::format(L"{}:{:02}", seconds / 60, seconds % 60));
+    }
+    return tally;
+}
+
+std::wstring WorkflowProgressText(const Json& progress, const std::wstring& tally) {
+    std::vector<const Json*> phases;
+    std::vector<const Json*> agents;
+    if (progress.is_array()) {
+        for (const Json& entry : progress) {
+            const std::string type = JsonStr(entry, "type");
+            if (type == "workflow_phase") {
+                phases.push_back(&entry);
+            } else if (type == "workflow_agent") {
+                agents.push_back(&entry);
+            }
+        }
+    }
+    const auto number = [](const Json& entry, const char* key) {
+        const Json& value = JsonAt(entry, key);
+        return value.is_number_integer() ? value.get<long long>() : 0LL;
+    };
+    const auto byIndex = [&](const Json* a, const Json* b) { return number(*a, "index") < number(*b, "index"); };
+    std::ranges::stable_sort(phases, byIndex);
+    std::ranges::stable_sort(agents, byIndex);
+    std::wstring text;
+    const auto line = [&](const std::wstring& part) { text += (text.empty() ? L"" : L"\n") + part; };
+    const auto agentLine = [&](const Json& agent, const wchar_t* indent) {
+        const std::string state = JsonStr(agent, "state");
+        std::wstring label = ToWide(JsonStr(agent, "label"));
+        if (label.empty()) {
+            label = std::format(L"агент {}", number(agent, "index"));
+        }
+        if (state == "done") {
+            line(indent + std::wstring(L"✓ ") + label);
+        } else if (state == "error" || state == "failed") {
+            line(indent + std::wstring(L"✗ ") + label);
+        } else {
+            std::string tool = JsonStr(agent, "lastToolName");
+            if (const std::string own = OwnToolName(tool); !own.empty()) {
+                tool = own;
+            }
+            line(indent + std::wstring(L"● ") + label + (tool.empty() ? L"" : L" — " + ToWide(tool)));
+        }
+    };
+    for (const Json* agent : agents) {  // outside any phase
+        if (number(*agent, "phaseIndex") == 0) {
+            agentLine(*agent, L"");
+        }
+    }
+    for (const Json* phase : phases) {
+        line(ToWide(JsonStr(*phase, "title")));
+        for (const Json* agent : agents) {
+            if (number(*agent, "phaseIndex") == number(*phase, "index") && number(*agent, "phaseIndex") != 0) {
+                agentLine(*agent, L"  ");
+            }
+        }
+    }
+    for (const Json* agent : agents) {  // a phase not announced (yet)
+        const long long at = number(*agent, "phaseIndex");
+        if (at != 0 && std::ranges::none_of(phases, [&](const Json* p) { return number(*p, "index") == at; })) {
+            agentLine(*agent, L"");
+        }
+    }
+    if (!tally.empty()) {
+        line((text.empty() ? L"" : L"\n") + tally);
+    }
+    return text;
+}
+
+void MergeWorkflowProgress(Json& progress, const Json& update) {
+    if (!progress.is_array()) {
+        progress = Json::array();
+    }
+    const auto find = [&](const std::string& type, const Json& index) -> Json* {
+        for (Json& entry : progress) {
+            if (JsonStr(entry, "type") == type && JsonAt(entry, "index") == index) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    };
+    for (const Json& entry : JsonAt(update, "workflow_progress")) {
+        if (!entry.is_object()) {
+            continue;
+        }
+        if (Json* known = find(JsonStr(entry, "type"), JsonAt(entry, "index"))) {
+            *known = entry;
+        } else {
+            progress.push_back(entry);
+        }
+    }
+    for (const Json& count : JsonAt(update, "workflow_agent_tool_calls")) {
+        if (Json* agent = find("workflow_agent", JsonAt(count, "index")); agent && JsonAt(count, "toolCalls").is_number()) {
+            (*agent)["toolCalls"] = JsonAt(count, "toolCalls");
+        }
+    }
+}
+
+std::wstring WorkflowEndText(const std::string& status, const std::string& summary, const std::wstring& tally) {
+    std::wstring head;
+    if (status == "killed" || status == "stopped" || status == "cancelled") {
+        head = L"Остановлено";
+    } else if (status != "completed") {
+        head = summary.empty() ? L"Не завершилось: " + ToWide(status) : ToWide(summary);
+    }
+    if (head.empty()) {
+        return tally;
+    }
+    return tally.empty() ? head : head + L"\n" + tally;
+}
+
+std::optional<WorkflowEnd> ParseTaskNotification(std::string_view text) {
+    if (!text.starts_with("<task-notification>")) {
+        return std::nullopt;
+    }
+    const auto tag = [&](std::string_view name, std::string_view within) -> std::string {
+        const std::string open = "<" + std::string(name) + ">";
+        const std::string close = "</" + std::string(name) + ">";
+        const size_t start = within.find(open);
+        if (start == std::string_view::npos) {
+            return {};
+        }
+        const size_t from = start + open.size();
+        const size_t end = within.find(close, from);
+        return end == std::string_view::npos ? std::string() : std::string(within.substr(from, end - from));
+    };
+    WorkflowEnd end;
+    end.toolUseId = tag("tool-use-id", text);
+    if (end.toolUseId.empty()) {
+        return std::nullopt;
+    }
+    const std::string status = tag("status", text);
+    const std::string usage = tag("usage", text);
+    const auto count = [&](std::string_view name) {
+        const std::string value = tag(name, usage);
+        long long number = -1;
+        std::from_chars(value.data(), value.data() + value.size(), number);
+        return number;
+    };
+    end.failed = status != "completed";
+    end.output = WorkflowEndText(status, tag("summary", text),
+                                 WorkflowTally(count("agent_count"), count("tool_uses"), count("subagent_tokens"),
+                                               count("duration_ms")));
+    return end;
+}
 
 ToolSummary SummarizeTool(const std::string& name, const Json& input) {
     ToolSummary summary = SummarizeHere(name, input);
@@ -1657,7 +1883,8 @@ ToolResult Tools::ListDirectory(const Json& input) const {
     return ToolResult{std::move(text), false};
 }
 
-ToolHost::ToolHost(Tools& tools, Reply reply) : tools_(tools), reply_(std::move(reply)) {}
+ToolHost::ToolHost(Tools& tools, Reply reply, Done done)
+    : tools_(tools), reply_(std::move(reply)), done_(std::move(done)) {}
 
 ToolHost::~ToolHost() {
     CancelAll();
@@ -1740,7 +1967,8 @@ void ToolHost::HandleMcp(const std::string& requestId, const Json& request) {
         Json arguments = JsonAt(params, "arguments");
         job.name = name;
         job.arguments = arguments;
-        job.thread = std::thread([this, &job, requestId, id, name, arguments = std::move(arguments)] {
+        const std::string toolUseId = JsonStr(JsonAt(params, "_meta"), "claudecode/toolUseId");
+        job.thread = std::thread([this, &job, requestId, id, name, toolUseId, arguments = std::move(arguments)] {
             const ToolResult result = tools_.Execute(name, arguments, job.cancel);
             Json content = Json::array({Json{{"type", "text"}, {"text", result.text}}});
             if (!result.imageBase64.empty()) {
@@ -1751,6 +1979,9 @@ void ToolHost::HandleMcp(const std::string& requestId, const Json& request) {
                          {{"jsonrpc", "2.0"},
                           {"id", id},
                           {"result", {{"content", std::move(content)}, {"isError", result.isError}}}}}});
+            if (done_ && !toolUseId.empty()) {
+                done_(toolUseId, result);
+            }
             job.done = true;
         });
     } else {

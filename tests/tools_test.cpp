@@ -380,6 +380,52 @@ int main() {
         Expect(aic::ServerSecretName(bad).empty(), "not a server secret", bad);
     }
 
+    {  // Ultracode: the Workflow card's words, its progress and its end
+        const aic::Json script = {{"script", "export const meta = {\n  name: 'review-all',\n  description: \"Ревью \\\"всего\\\" репо\",\n"
+                                             "  phases: [{title: 'Find'}]\n}\nexport default async () => {}"}};
+        Expect(aic::WorkflowDescription(script) == L"Ревью \"всего\" репо", "workflow description",
+               aic::ToUtf8(aic::WorkflowDescription(script)));
+        Expect(aic::WorkflowDescription({{"script", "export const meta = { name: 'only-name' }"}}) == L"only-name",
+               "workflow name");
+        Expect(aic::WorkflowDescription({{"scriptPath", "C:\\w\\runs\\fix.js"}, {"resumeFromRunId", "r1"}}) == L"повтор: fix.js",
+               "workflow replay");
+        Expect(aic::SummarizeTool("Workflow", script).title == L"Ultracode", "workflow card title");
+        Expect(aic::WorkflowTally(3, 12, 4'400, 65'000) == L"агентов: 3 · вызовов: 12 · токенов: 4,4 тыс. · 1:05",
+               "workflow tally", aic::ToUtf8(aic::WorkflowTally(3, 12, 4'400, 65'000)));
+        Expect(aic::WorkflowTally(0, 0, 2'350'000, 900) == L"токенов: 2,4 млн · 1 с", "workflow tally millions",
+               aic::ToUtf8(aic::WorkflowTally(0, 0, 2'350'000, 900)));
+
+        aic::Json progress;
+        aic::MergeWorkflowProgress(progress, {{"workflow_progress",
+                                               {{{"type", "workflow_phase"}, {"index", 1}, {"title", "Find"}},
+                                                {{"type", "workflow_agent"}, {"index", 1}, {"phaseIndex", 1}, {"label", "scan src"},
+                                                 {"state", "running"}, {"lastToolName", "mcp__aic__read_file"}},
+                                                {{"type", "workflow_agent"}, {"index", 2}, {"phaseIndex", 1}, {"label", "scan tests"},
+                                                 {"state", "running"}}}}});
+        aic::MergeWorkflowProgress(progress, {{"workflow_progress", {{{"type", "workflow_agent"}, {"index", 2}, {"phaseIndex", 1},
+                                                                      {"label", "scan tests"}, {"state", "done"}}}},
+                                              {"workflow_agent_tool_calls", {{{"index", 1}, {"toolCalls", 4}}}}});
+        Expect(progress.size() == 3 && progress[1].value("toolCalls", 0) == 4, "workflow progress merged", progress.dump());
+        const std::wstring text = aic::WorkflowProgressText(progress, L"агентов: 2");
+        Expect(text == L"Find\n  ● scan src — read_file\n  ✓ scan tests\n\nагентов: 2", "workflow progress text",
+               aic::ToUtf8(text));
+
+        const std::string note = "<task-notification>\n<task-id>w1</task-id>\n<tool-use-id>toolu_9</tool-use-id>\n"
+                                 "<status>completed</status>\n<summary>Workflow done</summary>\n<usage><agent_count>2</agent_count>"
+                                 "<subagent_tokens>1500</subagent_tokens><tool_uses>7</tool_uses><duration_ms>3000</duration_ms>"
+                                 "</usage>\n</task-notification>";
+        const std::optional<aic::WorkflowEnd> end = aic::ParseTaskNotification(note);
+        Expect(end && end->toolUseId == "toolu_9" && !end->failed &&
+                   end->output == L"агентов: 2 · вызовов: 7 · токенов: 1,5 тыс. · 3 с",
+               "task notification", end ? aic::ToUtf8(end->output) : "none");
+        std::string killed = note;
+        killed.replace(killed.find("completed"), 9, "killed");
+        const std::optional<aic::WorkflowEnd> stopped = aic::ParseTaskNotification(killed);
+        Expect(stopped && stopped->failed && stopped->output.starts_with(L"Остановлено\n"), "task notification killed",
+               stopped ? aic::ToUtf8(stopped->output) : "none");
+        Expect(!aic::ParseTaskNotification("hello <task-notification>"), "not a task notification");
+    }
+
     // A real server, only when asked for: AIC_TEST_SSH=user@host (key login). Reads and a scratch file in /tmp.
     char serverBuffer[256] = {};
     const bool haveServer = GetEnvironmentVariableA("AIC_TEST_SSH", serverBuffer, sizeof(serverBuffer)) > 0;

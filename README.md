@@ -2,7 +2,7 @@ English · [Русский](README.ru.md)
 
 # AIControls
 
-[![release 0.1.140](https://img.shields.io/badge/release-0.1.140-4c92ff)](https://github.com/sovereignbrains-usa/aicontrols/releases)
+[![release 0.1.141](https://img.shields.io/badge/release-0.1.141-4c92ff)](https://github.com/sovereignbrains-usa/aicontrols/releases)
 [![MIT](https://img.shields.io/github/license/sovereignbrains-usa/aicontrols)](LICENSE)
 [![build](https://github.com/sovereignbrains-usa/aicontrols/actions/workflows/build.yml/badge.svg)](https://github.com/sovereignbrains-usa/aicontrols/actions/workflows/build.yml)
 
@@ -13,7 +13,7 @@ C++23, Win32, Direct2D and DirectWrite. No Electron, one exe.
 > Not an official Anthropic or xAI product. “Claude” is a trademark of Anthropic.
 > The client starts the `claude.exe` and `grok.exe` you already installed and talks to them.
 
-Current build: **0.1.140**.
+Current build: **0.1.141**.
 
 ## What it does
 
@@ -23,7 +23,7 @@ Current build: **0.1.140**.
 - Attachments: files and pictures (`+`, `Ctrl+U`, `Ctrl+V`, drag and drop). Pictures are scaled down to 1568 px. Voice is `Ctrl+M`.
 - A video (mp4, webm, mov) is sent as several frames. Sound is not included.
 - You can send a message while a reply is still coming. `Esc` stops it.
-- Select text with the mouse, `Ctrl+C`. Model and effort, including Auto. A limit ring; the reset time is Moscow time.
+- Select text with the mouse, `Ctrl+C`. Model and effort, including Auto; Ultracode (many agents in the background) under effort. A limit ring; the reset time is Moscow time.
 - Permissions are separate for Claude and for Grok. The buttons are «Спрашивать», «Файлы без вопросов», Auto, «План», «Без вопросов».
 - Grok names the chat from the first question and answer (2–6 words, up to 48 characters). A name you type wins.
 - When a reply finishes, or a tool waits for permission, and the window is not in front: a Windows notification, and the taskbar button flashes. A click opens that chat.

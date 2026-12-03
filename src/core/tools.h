@@ -4,6 +4,7 @@
 #include <functional>
 #include <list>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -63,6 +64,28 @@ std::string ServerSecretName(std::string_view text);
 // The memory index as Grok receives it: each line kept, a long one cut to a short hook on a UTF-8 boundary.
 std::string ShortMemoryIndex(const std::string& index);
 
+// Ultracode (Claude's Workflow tool). What a run is about: the description in the script's `meta`, else its name,
+// else the script file it repeats; empty when none of them is there.
+std::wstring WorkflowDescription(const Json& input);
+// "агентов: 2 · вызовов: 4 · токенов: 4,4 тыс. · 3 с"; a part that is zero or unknown (negative) is left out.
+std::wstring WorkflowTally(long long agents, long long toolUses, long long tokens, long long ms);
+// The run so far, from the CLI's task_progress: phases with their agents under them (✓ done, ✗ failed, ● running
+// with its last tool), then `tally`. `progress` holds workflow_phase / workflow_agent entries.
+std::wstring WorkflowProgressText(const Json& progress, const std::wstring& tally);
+// One task_progress folded into what came before: an entry replaces the one of its type and index, a
+// workflow_agent_tool_calls count goes onto its agent.
+void MergeWorkflowProgress(Json& progress, const Json& update);
+// The user message the CLI writes to the chat when a background run ends ("<task-notification>…"): the call it
+// ends, and what its card says. Nothing when the text is not one.
+struct WorkflowEnd {
+    std::string toolUseId;
+    std::wstring output;
+    bool failed = false;
+};
+std::optional<WorkflowEnd> ParseTaskNotification(std::string_view text);
+// The card's last words on a run: "Остановлено" / the CLI's summary when it did not complete, then the tally.
+std::wstring WorkflowEndText(const std::string& status, const std::string& summary, const std::wstring& tally);
+
 // The tools: run_command, read_file, write_file, edit_file, list_directory (the five work on a server too), and
 // list_chats and read_chat for the client's own chats.
 class Tools {
@@ -114,8 +137,12 @@ private:
 class ToolHost {
 public:
     using Reply = std::function<void(const std::string& requestId, Json response)>;
+    // After a call's reply went out, with the CLI's tool_use id for it (params._meta "claudecode/toolUseId"):
+    // a subagent's calls come back to the CLI only, never as a tool_result in the stream, so their cards learn
+    // they are done from here. Runs on the call's thread.
+    using Done = std::function<void(const std::string& toolUseId, const ToolResult& result)>;
 
-    ToolHost(Tools& tools, Reply reply);
+    ToolHost(Tools& tools, Reply reply, Done done = {});
     ~ToolHost();
     ToolHost(const ToolHost&) = delete;
     ToolHost& operator=(const ToolHost&) = delete;
@@ -140,6 +167,7 @@ private:
 
     Tools& tools_;
     Reply reply_;
+    Done done_;
     std::mutex mutex_;
     std::list<Job> jobs_;  // guarded by mutex_
 };

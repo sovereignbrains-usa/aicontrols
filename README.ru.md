@@ -2,7 +2,7 @@
 
 # AIControls
 
-[![release 0.1.140](https://img.shields.io/badge/release-0.1.140-4c92ff)](https://github.com/sovereignbrains-usa/aicontrols/releases)
+[![release 0.1.141](https://img.shields.io/badge/release-0.1.141-4c92ff)](https://github.com/sovereignbrains-usa/aicontrols/releases)
 [![MIT](https://img.shields.io/github/license/sovereignbrains-usa/aicontrols)](LICENSE)
 [![build](https://github.com/sovereignbrains-usa/aicontrols/actions/workflows/build.yml/badge.svg)](https://github.com/sovereignbrains-usa/aicontrols/actions/workflows/build.yml)
 
@@ -13,7 +13,7 @@ C++23, Win32, Direct2D и DirectWrite. Без Electron, один exe.
 > Не официальный продукт Anthropic или xAI. «Claude» — товарный знак Anthropic.
 > Клиент запускает установленные у вас `claude.exe` и `grok.exe` и разговаривает с ними.
 
-Текущая сборка — **0.1.140**.
+Текущая сборка — **0.1.141**.
 
 ## Что умеет
 
@@ -23,7 +23,7 @@ C++23, Win32, Direct2D и DirectWrite. Без Electron, один exe.
 - Вложения: файлы и снимки (`+`, `Ctrl+U`, `Ctrl+V`, перетаскивание); картинки ужимаются до 1568 px. Голос — `Ctrl+M`.
 - Ролик (mp4, webm, mov) уходит несколькими кадрами. Звука в них нет.
 - Сообщение можно отправить, пока идёт ответ. `Esc` — остановить.
-- Выделение текста мышью, `Ctrl+C`. Модель и effort, в том числе Auto. Кольцо лимитов; время сброса — по Москве.
+- Выделение текста мышью, `Ctrl+C`. Модель и effort, в том числе Auto; Ultracode (много агентов в фоне) — там же, под effort. Кольцо лимитов; время сброса — по Москве.
 - Права отдельно у Claude и у Grok: Спрашивать, Файлы без вопросов, Auto, План, Без вопросов.
 - Название чата придумывает Grok по первому вопросу и ответу (2–6 слов, до 48 знаков); переименование важнее.
 - Когда ответ готов или инструмент ждёт разрешения, а окно не перед глазами — уведомление Windows и мигание кнопки на панели. Клик открывает этот чат.

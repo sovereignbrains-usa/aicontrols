@@ -1625,6 +1625,20 @@ std::vector<TranscriptEntry> ParseClaudeLines(std::string_view text) {
         if (type == "user") {
             lastAssistant.clear();
             const Json& content = JsonAt(message, "content");
+            // Ultracode: a run in the background ended; its call above said only that it was launched.
+            if (content.is_string()) {
+                if (const auto end = ParseTaskNotification(content.get<std::string>())) {
+                    for (auto call = entries.rbegin(); call != entries.rend(); ++call) {
+                        if (call->kind == EntryKind::Tool && call->toolId == end->toolUseId) {
+                            call->toolOutput = end->output;
+                            call->toolFailed = end->failed;
+                            call->toolAnswered = true;
+                            break;
+                        }
+                    }
+                    return;
+                }
+            }
             std::wstring text = TextOf(content, false);
             std::vector<TranscriptImage> images;
             if (content.is_array()) {
@@ -1648,6 +1662,9 @@ std::vector<TranscriptEntry> ParseClaudeLines(std::string_view text) {
                             }
                             const size_t end = output.find_last_not_of(L" \t\r\n");
                             output.resize(end == std::wstring::npos ? 0 : end + 1);
+                            if (call->text == L"Workflow" && output.starts_with(L"Workflow launched in background")) {
+                                output = L"Запущено в фоне, конец не записан";  // a <task-notification> below says it
+                            }
                             call->toolOutput = std::move(output);
                             call->toolFailed = IsTrue(JsonAt(block, "is_error"));
                             call->toolAnswered = true;
@@ -1865,6 +1882,7 @@ Settings LoadSettings() {
     const Json data = Json::parse(in, nullptr, false);
     settings.model = JsonStr(data, "model");
     settings.effort = JsonStr(data, "effort");
+    settings.ultracode = JsonAt(data, "ultracode").is_boolean() && JsonAt(data, "ultracode").get<bool>();
     settings.permissions = JsonStr(data, "permissions");
     settings.grokPermissions = JsonStr(data, "grokPermissions");
     settings.claudeModels = JsonStr(data, "claudeModels");
@@ -1965,6 +1983,7 @@ void SaveSettings(const Settings& settings) {
     };
     out << Json{{"model", settings.model},
                 {"effort", settings.effort},
+                {"ultracode", settings.ultracode},
                 {"permissions", settings.permissions},
                 {"grokPermissions", settings.grokPermissions},
                 {"claudeModels", settings.claudeModels},

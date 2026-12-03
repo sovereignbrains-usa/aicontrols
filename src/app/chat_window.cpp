@@ -326,6 +326,7 @@ constexpr float kModelsWidth = 270.f;
 constexpr float kOptionsWidth = 220.f;
 constexpr float kEffortWidth = 250.f;
 constexpr float kEffortHeight = 112.f;
+constexpr float kUltracodeHeight = 4 + kMenuRow + 20 + 6;  // the line's gap, its row, the note, the edge
 constexpr float kAttachmentRow = 88.f;
 constexpr float kImageChip = 120.f;
 constexpr float kAttachmentGap = 8.f;
@@ -442,6 +443,11 @@ struct FeedItem {
     std::wstring output;       // what the tool returned
     size_t outputStart = 0;    // where it begins in the card's layout
     std::wstring made;         // the picture or video one of Grok's own tools saved
+    // Ultracode. The Workflow card: the CLI's background task running it (empty once it has ended), and its
+    // phases and agents so far (MergeWorkflowProgress). A card of a call one of its agents made: that agent.
+    std::string taskId;
+    Json progress;
+    std::string agentId;
     // FindNamed's digest: every full path the item shows, flat and lowercase beside, made once per size of the item
     // (a streaming text grows), so a bare name is looked up in a few short runs, not in megabytes of output.
     PathRuns paths;
@@ -709,6 +715,7 @@ enum class Target {
     FastToggle,   // "Fast" in the Grok row's options
     EffortTrack,
     EffortReset,
+    UltracodeToggle,  // "Ultracode" under the Effort track (Claude only)
     ApprovalAllow,  // row: the feed item
     ApprovalDeny,   // row: the same
     CardPreview,    // row: a card that wrote a page: show it in the preview
@@ -796,6 +803,7 @@ struct Geometry {
     // Effort.
     D2D1_RECT_F track{};
     D2D1_RECT_F reset{};
+    D2D1_RECT_F ultraRow{};  // empty unless Ultracode is offered
 };
 
 std::wstring LastLines(const std::string& text, int count) {
@@ -942,7 +950,7 @@ std::wstring EffortName(const std::string& level) {
         return L"Auto";
     }
     if (level == "xhigh") {
-        return L"XHigh";
+        return L"Extra";  // Claude Code's own name for it since 2.1.1xx
     }
     std::wstring name = ToWide(level);
     name[0] = static_cast<wchar_t>(std::towupper(name[0]));
@@ -1491,6 +1499,8 @@ private:
     void PaintModels(const Geometry& g);
     void PaintSwitch(const D2D1_RECT_F& row, bool on);
     void PaintEffort(const Geometry& g);
+    bool UltracodeOffered() const;  // the Effort panel's Ultracode row: Claude, and an account that may run it
+    std::wstring EffortChip() const;  // the chip under the input: "High", "High · Ultracode"
     void PaintUsage(const Geometry& g);
 
     // Selecting text in the feed with the mouse, across messages.
@@ -1867,6 +1877,15 @@ private:
 
     void AskApproval(const std::string& requestId, const Json& request);
     void OnToolResult(const Json& block);
+    // A call's card gets what the tool returned: from the CLI's echo, or from our own host for a call an Ultracode
+    // agent made (the CLI echoes none of those).
+    void SettleCall(FeedItem& item, std::wstring text, bool error);
+    // Ultracode's background task: task_started, task_progress, task_notification.
+    void OnWorkflowTask(const std::string& subtype, const Json& message);
+    bool WorkflowLive() const;
+    void StopWorkflows();  // asks the CLI to stop every task still running (stop_task)
+    // The process that ran them is gone or restarted: the cards say they stopped, their agents' calls end.
+    void EndWorkflows(const std::wstring& why);
     // A card of Grok's own tool that came back: the picture it made under the text, a video as a file, an error
     // in words.
     void SettleGrokTool(FeedItem& item) const;
@@ -2031,7 +2050,14 @@ private:
         AgentProcess* agent = &claude;  // the one the chat runs on: Grok when a Grok model is chosen
         // After the processes: the tool threads answer through them, so they are joined first.
         Tools tools;
-        ToolHost host{tools, [this](const std::string& id, Json response) { agent->Respond(id, std::move(response)); }};
+        // A call's end goes into the chat's stream too: an Ultracode agent's never comes back there as a tool_result.
+        ToolHost host{tools, [this](const std::string& id, Json response) { agent->Respond(id, std::move(response)); },
+                      [this](const std::string& toolUseId, const ToolResult& result) {
+                          agent->Notify(Json{{"type", "aic_tool_done"},
+                                             {"tool_use_id", toolUseId},
+                                             {"text", result.text},
+                                             {"is_error", result.isError}});
+                      }};
     };
     // What a chat has used since this window opened it (the "Лимиты" panel shows it): the tokens that count against
     // the plan in full (input, written to the cache, output) and those read back from the cache.
@@ -2349,6 +2375,9 @@ private:
     // Effort, applied when its panel closes.
     std::string pendingEffort_;
     bool draggingEffort_ = false;
+    bool pendingUltracode_ = false;
+    // claude.exe said this account may run Ultracode (get_settings → applied.ultracodeAvailable).
+    bool ultracodeAvailable_ = false;
 
     std::wstring workspace_;
     std::wstring folderName_;  // its project's name, for the header
@@ -3899,6 +3928,10 @@ void ChatWindow::OnClick(float x, float y) {
             pendingEffort_.clear();
             Refresh();
             return;
+        case Target::UltracodeToggle:
+            pendingUltracode_ = !pendingUltracode_;
+            Refresh();
+            return;
         case Target::EffortTrack:
         case Target::InsidePopup:
             return;
@@ -4447,7 +4480,7 @@ Geometry ChatWindow::Layout() const {
         float chipsRight = g.usage.left - 6;
         g.effort = {};
         if (withEffort && !EffortLevels().empty()) {
-            const float width = TextWidth(EffortName(settings_.effort), ui_.get()) + 18;
+            const float width = TextWidth(EffortChip(), ui_.get()) + 18;
             g.effort = D2D1::RectF(chipsRight - width, chipTop, chipsRight, chipBottom);
             chipsRight = g.effort.left - 2;
         }
@@ -4585,11 +4618,16 @@ Geometry ChatWindow::Layout() const {
     }
     case Popup::Effort: {
         const float popupRight = ClampTo(g.effort.right, 10.f + kEffortWidth, g.area - 10);
-        g.popup = D2D1::RectF(popupRight - kEffortWidth, g.box.top - 6 - kEffortHeight, popupRight, g.box.top - 6);
+        const float height = kEffortHeight + (UltracodeOffered() ? kUltracodeHeight : 0.f);
+        g.popup = D2D1::RectF(popupRight - kEffortWidth, g.box.top - 6 - height, popupRight, g.box.top - 6);
         g.track = D2D1::RectF(g.popup.left + 14, g.popup.top + 62, g.popup.right - 14, g.popup.top + 86);
         const float resetWidth = TextWidth(L"по умолчанию", uiRight_.get());
         g.reset = D2D1::RectF(g.popup.right - 14 - resetWidth, g.popup.top + 10, g.popup.right - 14,
                               g.popup.top + 34);
+        if (UltracodeOffered()) {  // under the track's note, past a line
+            const float top = g.popup.top + kEffortHeight + 4;
+            g.ultraRow = D2D1::RectF(g.popup.left + 6, top, g.popup.right - 6, top + kMenuRow);
+        }
         break;
     }
     case Popup::Usage: {
@@ -4633,6 +4671,9 @@ Hit ChatWindow::HitTest(float x, float y) const {
         if (Inside(g.popup, x, y)) {
             if (!pendingEffort_.empty() && Inside(g.reset, x, y)) {
                 return {Target::EffortReset};
+            }
+            if (Inside(g.ultraRow, x, y)) {
+                return {Target::UltracodeToggle};
             }
             const D2D1_RECT_F grab = D2D1::RectF(g.track.left, g.track.top - 8, g.track.right, g.track.bottom + 8);
             return Inside(grab, x, y) ? Hit{Target::EffortTrack} : Hit{Target::InsidePopup};
@@ -6045,7 +6086,10 @@ void ChatWindow::CancelCall(size_t index) {
     if (index >= feed_.size() || !CallRunning(feed_[index])) {
         return;
     }
-    if (runner_->host.CancelOne(feed_[index].tool, feed_[index].input)) {
+    if (const FeedItem& item = feed_[index]; item.tool == "Workflow" && !item.taskId.empty()) {
+        runner_->agent->Control("aic_stop_" + item.taskId, Json{{"subtype", "stop_task"}, {"task_id", item.taskId}});
+        Flash(L"Ultracode останавливается: агенты закончат текущий шаг", 4000);
+    } else if (runner_->host.CancelOne(feed_[index].tool, feed_[index].input)) {
         Flash(L"Вызов прерван, ход продолжается", 3000);
     } else {
         Flash(L"Этот вызов идёт внутри " + AgentName() + L": остановить можно только весь ход", 4500);
@@ -6426,7 +6470,7 @@ void ChatWindow::PaintInput(const Geometry& g) {
         if (effortActive) {
             Fill(g.effort, 6.f, kRaised);
         }
-        Text(EffortName(settings_.effort), ui_.get(),
+        Text(EffortChip(), ui_.get(),
              D2D1::RectF(g.effort.left + 9, g.effort.top, g.effort.right, g.effort.bottom),
              effortActive ? kPrimary : kSecondary);
     }
@@ -9530,6 +9574,9 @@ bool ChatWindow::AllowedUnasked(const std::string& tool, const Json& input) cons
     if (mode == "all") {
         return true;
     }
+    if (tool == "Workflow") {  // Ultracode turned on is asked for; what its agents do is asked call by call
+        return !mode.empty();
+    }
     if (mode == "auto") {
         return AutoAllows(tool, input, workspace_);
     }
@@ -11017,11 +11064,34 @@ void ChatWindow::PaintEffort(const Geometry& g) {
             target_->FillEllipse(D2D1::Ellipse({x, middle}, 2.f, 2.f), brush_.get());
         }
     }
-    const std::wstring note = pendingEffort_.empty()
+    const bool changed = pendingEffort_ != settings_.effort || pendingUltracode_ != settings_.ultracode;
+    const std::wstring note = changed ? L"Применится при закрытии"
+                              : pendingEffort_.empty()
                                   ? (GrokSelected() ? L"Auto — для Grok это low" : L"Auto — решает модель")
                                   : L"Применится при закрытии";
-    Text(note, ui_.get(), D2D1::RectF(titleLeft, g.track.bottom + 4, g.popup.right - 14, g.popup.bottom - 4),
+    Text(note, ui_.get(), D2D1::RectF(titleLeft, g.track.bottom + 4, g.popup.right - 14, g.track.bottom + 22),
          kSecondary);
+    if (g.ultraRow.right > g.ultraRow.left) {
+        brush_->SetColor(Color(kLine));
+        target_->FillRectangle(D2D1::RectF(g.popup.left + 10, g.ultraRow.top - 3, g.popup.right - 10, g.ultraRow.top - 2),
+                               brush_.get());
+        if (hover_.target == Target::UltracodeToggle) {
+            Fill(g.ultraRow, 6.f, kRaised);
+        }
+        Text(L"Ultracode", ui_.get(),
+             D2D1::RectF(g.ultraRow.left + 8, g.ultraRow.top, g.ultraRow.right - 50, g.ultraRow.bottom), kPrimary);
+        PaintSwitch(g.ultraRow, pendingUltracode_);
+        Text(L"много агентов, лимит уходит быстро", small_.get(),
+             D2D1::RectF(titleLeft, g.ultraRow.bottom, g.popup.right - 14, g.popup.bottom - 4), kSecondary);
+    }
+}
+
+std::wstring ChatWindow::EffortChip() const {
+    return EffortName(settings_.effort) + (settings_.ultracode && !GrokSelected() ? L" · Ultracode" : L"");
+}
+
+bool ChatWindow::UltracodeOffered() const {
+    return !GrokSelected() && (ultracodeAvailable_ || settings_.ultracode);  // one on can always be turned off
 }
 
 // Whatever scrolls the feed by itself (the bar, the middle button, a selection past its edge) takes over from a glide.
@@ -12970,6 +13040,8 @@ std::wstring ChatWindow::TooltipText() {
         return L"Открыть терминал с ssh на этот сервер";
     case Target::EffortReset:
         return L"Вернуть как было";
+    case Target::UltracodeToggle:
+        return L"Большую задачу Claude раздаёт десяткам агентов в фоне; каждый их вызов — в карточках чата";
     case Target::Send:
         if (busy_ && !hasContent()) {
             return L"Остановить ответ (Esc)";
@@ -13646,6 +13718,7 @@ void ChatWindow::OpenPopup(Popup popup) {
     switch (popup) {
     case Popup::Effort:
         pendingEffort_ = settings_.effort;
+        pendingUltracode_ = settings_.ultracode;
         break;
     case Popup::Models:
         optionsOpen_ = false;
@@ -13679,9 +13752,10 @@ void ChatWindow::ClosePopup() {
         ShowWindow(input_, SW_SHOW);
         PlacePreview();
     }
-    if (was == Popup::Effort && pendingEffort_ != settings_.effort) {
+    if (was == Popup::Effort && (pendingEffort_ != settings_.effort || pendingUltracode_ != settings_.ultracode)) {
         Settings next = settings_;
         next.effort = pendingEffort_;
+        next.ultracode = pendingUltracode_;
         Apply(next);
     }
     SetFocus(input_);
@@ -14404,7 +14478,10 @@ void ChatWindow::AppendHistory(bool grok, const std::vector<TranscriptEntry>& en
             break;
         case EntryKind::Tool: {
             const std::string full = ToUtf8(entry.text);
-            const std::string own = OwnToolName(full).empty() ? GrokToolName(full) : OwnToolName(full);
+            std::string own = OwnToolName(full).empty() ? GrokToolName(full) : OwnToolName(full);
+            if (full == "Workflow" && !grok) {  // Ultracode: a card like ours, its end from the notification
+                own = full;
+            }
             const Json input = Json::parse(entry.toolInput, nullptr, false);
             if (own.empty() && GrokNativeRead(full) && input.is_object()) {
                 const ToolSummary summary = SummarizeTool(full, input);
@@ -14999,7 +15076,7 @@ void ChatWindow::ChooseModel(size_t index, bool close) {
 }
 
 void ChatWindow::Apply(const Settings& next) {
-    if (next.model == settings_.model && next.effort == settings_.effort) {
+    if (next.model == settings_.model && next.effort == settings_.effort && next.ultracode == settings_.ultracode) {
         return;
     }
     const bool otherCli = next.model.starts_with("grok-") != GrokSelected();
@@ -15111,7 +15188,11 @@ bool ChatWindow::StartClaude() {
     options.appendSystemPrompt = (grok ? Tools::GrokSystemPrompt() : Tools::SystemPrompt()) + ProjectPrompt();
     // One memory for all the projects: the CLI would keep one per folder, and a project's chats would start
     // knowing nothing.
-    options.settings = Json{{"autoMemoryDirectory", ToUtf8(SharedMemoryFolder())}}.dump();
+    // Ultracode needs both: workflows on, and the mode that reaches for them on its own.
+    options.settings = Json{{"autoMemoryDirectory", ToUtf8(SharedMemoryFolder())},
+                            {"enableWorkflows", true},
+                            {"ultracode", settings_.ultracode}}.dump();
+    options.ultracode = settings_.ultracode;
     options.proxy = PickProxy();
     options.model = settings_.model == "auto" ? autoModel_ : settings_.model;
     options.effort = settings_.effort;
@@ -15139,6 +15220,7 @@ bool ChatWindow::StartClaude() {
         if (grok) {
             // Grok: no Claude settings, connectors or autocompact; its models come from its own handshake.
             options.settings.clear();
+            options.ultracode = false;
             options.connectors = false;
             options.autocompact.clear();
             options.appendSystemPrompt += MemoryPrompt();
@@ -15148,6 +15230,8 @@ bool ChatWindow::StartClaude() {
         } else {
             runner_->agent = &runner_->claude;
             runner_->claude.Start(options, onMessage, onExit);
+            // Whether this account may run Ultracode at all: the menu offers it only then.
+            runner_->agent->Control("aic_settings", Json{{"subtype", "get_settings"}});
         }
     } catch (const std::exception& e) {
         Add(Kind::Error, (grok ? L"Не запустился grok.exe: " : L"Не запустился claude.exe: ") + ToWide(e.what()));
@@ -15167,6 +15251,7 @@ void ChatWindow::Restart() {
             item.verdict = Verdict::Cancelled;
         }
     }
+    EndWorkflows(L"Остановлено: перезапуск");
     runner_->agent->Stop();
     running_ = false;
     busy_ = false;
@@ -15606,6 +15691,8 @@ void ChatWindow::OnClaude(const Json& message) {
         } else if (subtype == "session_state_changed") {
             stateEvents_ = true;
             busy_ = JsonStr(message, "state") != "idle";
+        } else if (subtype == "task_started" || subtype == "task_progress" || subtype == "task_notification") {
+            OnWorkflowTask(subtype, message);
         } else if (subtype == "status" && JsonStr(message, "status") == "compacting") {
             Flash(L"Сжимаю чат, чтобы дальше он тратил меньше лимита…", 8000);
         } else if (subtype == "status" && JsonStr(message, "status") == "compact_failed") {
@@ -15666,7 +15753,8 @@ void ChatWindow::OnClaude(const Json& message) {
                     std::wstring who = TurnWho();
                     Add(Kind::Assistant, ToWide(JsonStr(block, "text")));
                     feed_.back().who = std::move(who);
-                } else if (blockType == "tool_use" && OwnToolName(JsonStr(block, "name")).empty()) {
+                } else if (blockType == "tool_use" && OwnToolName(JsonStr(block, "name")).empty() &&
+                           JsonStr(block, "name") != "Workflow") {  // Ultracode has its card
                     Add(Kind::Notice, L"инструмент: " + ToWide(JsonStr(block, "name")), true);
                 }
             }
@@ -15679,10 +15767,36 @@ void ChatWindow::OnClaude(const Json& message) {
                     OnToolResult(block);
                 }
             }
+        } else if (content.is_string()) {  // an Ultracode task that ended, told to the model as a message
+            if (const std::optional<WorkflowEnd> end = ParseTaskNotification(content.get<std::string>())) {
+                for (FeedItem& item : feed_) {
+                    if (item.kind == Kind::Approval && item.tool == "Workflow" && item.toolUseId == end->toolUseId &&
+                        !item.done) {
+                        item.output = WorkflowProgressText(item.progress, end->output);
+                        item.outputError = end->failed;
+                        item.done = true;
+                        item.taskId.clear();
+                        item.layout.reset();
+                    }
+                }
+            }
+        }
+    } else if (type == "aic_tool_done") {  // our host answered a call of an Ultracode agent
+        const std::string id = JsonStr(message, "tool_use_id");
+        for (FeedItem& item : feed_) {
+            if (item.kind == Kind::Approval && !item.agentId.empty() && item.toolUseId == id && !item.done) {
+                SettleCall(item, ToWide(JsonStr(message, "text")),
+                           JsonAt(message, "is_error").is_boolean() && JsonAt(message, "is_error").get<bool>());
+                break;
+            }
         }
     } else if (type == "result") {
-        for (FeedItem& item : feed_) {  // a turn that ended (or was stopped) leaves no call "running"
-            if (item.kind == Kind::Approval && item.verdict == Verdict::Allowed && !item.done) {
+        // A turn that ended (or was stopped) leaves no call "running". Ultracode's task outlives the turn that
+        // launched it: its card, and its agents' calls, go on.
+        const bool workflow = WorkflowLive();
+        for (FeedItem& item : feed_) {
+            if (item.kind == Kind::Approval && item.verdict == Verdict::Allowed && !item.done &&
+                !(workflow && (!item.taskId.empty() || !item.agentId.empty()))) {
                 item.done = true;
             }
         }
@@ -15754,7 +15868,7 @@ void ChatWindow::OnClaude(const Json& message) {
             ListChanged();  // a new chat appears in the list, a title may have changed
             NameChat();
         }
-        if (!stopped && !inBackground_) {
+        if (!stopped && !inBackground_ && !workflow) {  // with a task running the answer comes when it ends
             const bool failed = (isError.is_boolean() && isError.get<bool>()) ||
                                 JsonStr(message, "subtype") != "success";
             const std::wstring body = title_.empty() ? L"Новый чат" : L"«" + title_ + L"»";
@@ -15836,6 +15950,9 @@ void ChatWindow::OnClaude(const Json& message) {
             }
             const std::string email = JsonStr(JsonAt(answer, "account"), "email");
             userName_ = email.substr(0, email.find('@'));
+        } else if (JsonStr(response, "request_id") == "aic_settings") {
+            const Json& available = JsonAt(JsonAt(JsonAt(response, "response"), "applied"), "ultracodeAvailable");
+            ultracodeAvailable_ = available.is_boolean() && available.get<bool>();
         }
     } else if (type == "control_request") {
         const std::string id = JsonStr(message, "request_id");
@@ -15870,7 +15987,10 @@ void ChatWindow::OnClaude(const Json& message) {
 // outside it, and anything that changes something, waits on a card unless the permission mode lets it through.
 void ChatWindow::AskApproval(const std::string& requestId, const Json& request) {
     const std::string full = JsonStr(request, "tool_name");
-    const std::string name = OwnToolName(full).empty() ? GrokToolName(full) : OwnToolName(full);
+    std::string name = OwnToolName(full).empty() ? GrokToolName(full) : OwnToolName(full);
+    if (full == "Workflow" && !GrokRunning()) {
+        name = full;  // Ultracode: the CLI's own tool, the only one it is given (--tools Workflow)
+    }
     const Json& input = JsonAt(request, "input");
     if (name.empty()) {
         runner_->agent->Respond(requestId, Json{{"behavior", "deny"}, {"message", "Only AIControls tools are available here."}});
@@ -15878,7 +15998,8 @@ void ChatWindow::AskApproval(const std::string& requestId, const Json& request) 
     }
     turnLoop_.Call(name, input.dump(-1, ' ', false, Json::error_handler_t::replace));
     ToolSummary summary = SummarizeTool(name, input);
-    if (RunningMode() == "plan" && !ReadOnlyTool(name) && name != "web_fetch") {  // a page only read is research
+    // A page only read is research; so is a plan's Ultracode, whose agents are held to reading here in turn.
+    if (RunningMode() == "plan" && !ReadOnlyTool(name) && name != "web_fetch" && name != "Workflow") {
         Add(Kind::Notice, L"План: не выполнено — " + summary.title + L": " + summary.detail);
         runner_->agent->Respond(requestId, Json{{"behavior", "deny"},
                                         {"message", "Plan mode is on: nothing may be changed or run. Read what you "
@@ -15897,6 +16018,7 @@ void ChatWindow::AskApproval(const std::string& requestId, const Json& request) 
     item.text = std::move(summary.detail);
     item.requestId = requestId;
     item.toolUseId = JsonStr(request, "tool_use_id");
+    item.agentId = JsonStr(request, "agent_id");  // one of Ultracode's agents: no echo, our host settles it
     item.tool = name;
     item.input = input;
     if (AllowedUnasked(name, input)) {  // the card still shows the call and its output, already allowed
@@ -15931,22 +16053,146 @@ void ChatWindow::OnToolResult(const Json& block) {
                 }
             }
         }
-        const size_t end = text.find_last_not_of(L" \t\r\n");
-        text.resize(end == std::wstring::npos ? 0 : end + 1);
-        item.output = std::move(text);
-        item.outputError = JsonAt(block, "is_error").is_boolean() && JsonAt(block, "is_error").get<bool>();
-        item.done = true;
-        item.layout.reset();
-        if (!item.outputError && IsProjectWrite(item.tool)) {
-            turnLoop_.Wrote();  // this message wrote a file: a later compact does not stop the turn
+        const bool error = JsonAt(block, "is_error").is_boolean() && JsonAt(block, "is_error").get<bool>();
+        // Ultracode: the call only launched the task. The card runs on until task_notification says it ended.
+        constexpr std::wstring_view kLaunched = L"Workflow launched in background";
+        if (item.tool == "Workflow" && !error && text.starts_with(kLaunched)) {
+            if (item.taskId.empty()) {
+                if (const size_t at = text.find(L"Task ID: "); at != std::wstring::npos) {
+                    const size_t from = at + std::wstring_view(L"Task ID: ").size();
+                    const size_t end = text.find_first_of(L" \r\n", from);
+                    item.taskId = ToUtf8(text.substr(from, end == std::wstring::npos ? std::wstring::npos : end - from));
+                }
+            }
+            if (!item.taskId.empty()) {
+                if (item.output.empty()) {
+                    item.output = L"Идёт в фоне…";
+                }
+                item.layout.reset();
+                return;
+            }
         }
-        if (GrokOwnTool(item.tool)) {
-            SettleGrokTool(item);
-        }
-        if (HasFileActions(item) && IsPage(WrittenFile(item, workspace_))) {
-            OpenPreview(WrittenFile(item, workspace_));  // a page just written: shown at once, as it changes
-        }
+        SettleCall(item, std::move(text), error);
         return;
+    }
+}
+
+void ChatWindow::SettleCall(FeedItem& item, std::wstring text, bool error) {
+    const size_t end = text.find_last_not_of(L" \t\r\n");
+    text.resize(end == std::wstring::npos ? 0 : end + 1);
+    item.output = std::move(text);
+    item.outputError = error;
+    item.done = true;
+    item.layout.reset();
+    if (!item.outputError && IsProjectWrite(item.tool)) {
+        turnLoop_.Wrote();  // this message wrote a file: a later compact does not stop the turn
+    }
+    if (GrokOwnTool(item.tool)) {
+        SettleGrokTool(item);
+    }
+    if (HasFileActions(item) && IsPage(WrittenFile(item, workspace_))) {
+        OpenPreview(WrittenFile(item, workspace_));  // a page just written: shown at once, as it changes
+    }
+}
+
+namespace {
+
+long long WorkflowNumber(const Json& object, const char* key) {
+    const Json& value = JsonAt(object, key);
+    return value.is_number_integer() ? value.get<long long>() : 0LL;
+}
+
+long long WorkflowAgents(const Json& progress) {
+    long long count = 0;
+    if (progress.is_array()) {
+        for (const Json& entry : progress) {
+            count += JsonStr(entry, "type") == "workflow_agent" ? 1 : 0;
+        }
+    }
+    return count;
+}
+
+}  // namespace
+
+void ChatWindow::OnWorkflowTask(const std::string& subtype, const Json& message) {
+    const std::string toolUseId = JsonStr(message, "tool_use_id");
+    const std::string taskId = JsonStr(message, "task_id");
+    const auto card = std::ranges::find_if(feed_, [&](const FeedItem& item) {
+        return item.kind == Kind::Approval && item.tool == "Workflow" &&
+               ((!toolUseId.empty() && item.toolUseId == toolUseId) || (!taskId.empty() && item.taskId == taskId));
+    });
+    if (card == feed_.end() || card->done) {
+        return;  // another kind of background task, or one this window did not see begin
+    }
+    FeedItem& item = *card;
+    if (item.taskId.empty()) {
+        item.taskId = taskId;
+    }
+    const Json& usage = JsonAt(message, "usage");
+    MergeWorkflowProgress(item.progress, message);
+    const std::wstring tally = WorkflowTally(WorkflowAgents(item.progress), WorkflowNumber(usage, "tool_uses"),
+                                             WorkflowNumber(usage, "total_tokens"), WorkflowNumber(usage, "duration_ms"));
+    if (subtype == "task_started") {
+        if (const std::wstring about = ToWide(JsonStr(message, "description")); !about.empty() && item.text.empty()) {
+            item.text = about;
+        }
+        item.output = L"Идёт в фоне…";
+    } else if (subtype == "task_progress") {
+        const std::wstring now = WorkflowProgressText(item.progress, tally);
+        item.output = now.empty() ? L"Идёт в фоне…" : now;
+    } else if (subtype == "task_notification") {
+        const std::string status = JsonStr(message, "status");
+        item.output = WorkflowProgressText(item.progress, WorkflowEndText(status, JsonStr(message, "summary"), tally));
+        if (item.output.empty()) {
+            item.output = status == "completed" ? L"Готово" : L"Не завершилось";
+        }
+        item.outputError = status != "completed";
+        item.done = true;
+        item.taskId.clear();
+        if (!WorkflowLive()) {  // its agents' calls that never came back (one stopped midway) end with it
+            for (FeedItem& call : feed_) {
+                if (!call.agentId.empty() && CallRunning(call)) {
+                    call.done = true;
+                    call.layout.reset();
+                }
+            }
+        }
+    }
+    item.layout.reset();
+}
+
+bool ChatWindow::WorkflowLive() const {
+    return std::ranges::any_of(feed_, [](const FeedItem& item) { return !item.taskId.empty() && !item.done; });
+}
+
+void ChatWindow::StopWorkflows() {
+    for (const FeedItem& item : feed_) {
+        if (!item.taskId.empty() && !item.done) {
+            runner_->agent->Control("aic_stop_" + item.taskId, Json{{"subtype", "stop_task"}, {"task_id", item.taskId}});
+        }
+    }
+}
+
+void ChatWindow::EndWorkflows(const std::wstring& why) {
+    bool any = false;
+    for (FeedItem& item : feed_) {
+        if (!item.taskId.empty() && !item.done) {
+            item.taskId.clear();
+            item.done = true;
+            item.outputError = true;
+            item.output = WorkflowProgressText(item.progress, why);
+            item.layout.reset();
+            any = true;
+        }
+    }
+    if (!any) {
+        return;
+    }
+    for (FeedItem& call : feed_) {
+        if (!call.agentId.empty() && CallRunning(call)) {
+            call.done = true;
+            call.layout.reset();
+        }
     }
 }
 
@@ -16008,6 +16254,7 @@ void ChatWindow::StopTurn() {
     stopAsked_ = true;
     CancelApprovals();
     runner_->host.CancelAll();
+    StopWorkflows();  // a background task outlives the turn's interrupt
     runner_->agent->Interrupt();
 }
 
@@ -16015,6 +16262,7 @@ void ChatWindow::OnClaudeExit(const ExitInfo& exit) {
     const bool wasBusy = busy_;
     running_ = false;
     busy_ = false;
+    EndWorkflows(L"Остановлено: claude.exe завершился");
     // The CLI no longer has the conversation it was asked to resume (its file was deleted or moved to the archive;
     // 05.11.2026: the chat stopped answering, with a red line in the journal). Not an error to the reader: the chat
     // goes on in a new session, and what was said goes with the next message.

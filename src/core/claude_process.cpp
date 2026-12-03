@@ -184,7 +184,10 @@ ClaudeProcess::~ClaudeProcess() {
 void ClaudeProcess::Start(const ClaudeOptions& options, MessageHandler onMessage, ExitHandler onExit) {
     Stop();
     stopping_ = false;
-    onMessage_ = std::move(onMessage);
+    {
+        std::lock_guard lock(writeMutex_);
+        onMessage_ = std::move(onMessage);
+    }
     onExit_ = std::move(onExit);
     {
         std::lock_guard lock(stderrMutex_);
@@ -197,7 +200,8 @@ void ClaudeProcess::Start(const ClaudeOptions& options, MessageHandler onMessage
     }
     std::wstring cmd = QuoteArg(exe) +
                        L" --output-format stream-json --verbose --input-format stream-json"
-                       L" --permission-prompt-tool stdio --tools \"\""
+                       L" --permission-prompt-tool stdio" +
+                       std::wstring(options.ultracode ? L" --tools Workflow" : L" --tools \"\"") +
                        L" --mcp-config {\\\"mcpServers\\\":{\\\"aic\\\":{\\\"type\\\":\\\"sdk\\\",\\\"name\\\":\\\"aic\\\"}}}";
     if (options.includePartial) {
         cmd += L" --include-partial-messages";
@@ -316,6 +320,24 @@ void ClaudeProcess::RespondError(const std::string& requestId, std::string_view 
     Send(Json{{"type", "control_response"},
               {"response", {{"subtype", "error"}, {"request_id", requestId}, {"error", std::string(error)}}}},
          false);
+}
+
+void ClaudeProcess::Control(const std::string& requestId, Json request) {
+    Send(Json{{"type", "control_request"}, {"request_id", requestId}, {"request", std::move(request)}}, true);
+}
+
+void ClaudeProcess::Notify(Json message) {
+    MessageHandler handler;
+    {
+        std::lock_guard lock(writeMutex_);
+        if (stopping_ || !stdinWrite_) {
+            return;
+        }
+        handler = onMessage_;
+    }
+    if (handler) {
+        handler(std::move(message));
+    }
 }
 
 void ClaudeProcess::Send(const Json& message, bool afterInit) {

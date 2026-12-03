@@ -90,6 +90,8 @@ struct ChatOrder {
 struct Settings {
     std::string model;   // a value from the CLI's model list; empty: its default
     std::string effort;  // low … max; empty: the model's default
+    // Claude's Ultracode: big tasks go to a script of many agents in the background (the Workflow tool).
+    bool ultracode = false;
     // Claude's model list as last reported (JSON), so a start on a Grok model still offers the way back.
     std::string claudeModels;
     // Grok's fast tier (its "…-build-fast" model, twice the price): what the Grok row picks.

@@ -33,6 +33,9 @@ struct ClaudeOptions {
     std::string autocompact;  // --autocompact: the context size a chat is summed up at ("150k"); empty: the CLI's
     // Off: nothing written to the history (the probes: their runs would sit among his chats).
     bool persistSession = true;
+    // Ultracode: the Workflow tool (a script that runs many agents in the background); the settings must carry
+    // enableWorkflows and ultracode for it to be offered.
+    bool ultracode = false;
 };
 
 // claude.exe in stream-json mode (see PLAN.md, "Протокол"): one process per chat, serving
@@ -57,6 +60,8 @@ public:
     void SetModel(const std::string& model) override;
     void Respond(const std::string& requestId, Json response) override;
     void RespondError(const std::string& requestId, std::string_view error) override;
+    void Control(const std::string& requestId, Json request) override;
+    void Notify(Json message) override;
 
 private:
     // afterInit: hold the message until the CLI has answered initialize.
@@ -82,7 +87,7 @@ private:
     std::mutex stderrMutex_;
     std::string stderrTail_;  // guarded by stderrMutex_
 
-    MessageHandler onMessage_;
+    MessageHandler onMessage_;  // set under writeMutex_ (Notify copies it from other threads)
     ExitHandler onExit_;
     unsigned requestCounter_ = 0;
 };

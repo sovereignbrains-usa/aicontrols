@@ -102,7 +102,8 @@ std::optional<std::string> ChatMarkdown(const std::wstring& workspace, const std
             case EntryKind::Tool: {
                 const std::string full = ToUtf8(entry.text);
                 const std::string own = OwnToolName(full).empty() ? GrokToolName(full) : OwnToolName(full);
-                const std::string shown = !own.empty() ? own : (GrokNativeRead(full) ? full : std::string());
+                const std::string shown =
+                    !own.empty() ? own : (GrokNativeRead(full) || full == "Workflow" ? full : std::string());
                 const Json input = Json::parse(entry.toolInput, nullptr, false);
                 const ToolSummary summary =
                     !shown.empty() && input.is_object() ? SummarizeTool(shown, input) : ToolSummary{entry.text, {}};

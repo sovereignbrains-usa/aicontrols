@@ -31,6 +31,12 @@ public:
     virtual void SetModel(const std::string& model) = 0;
     virtual void Respond(const std::string& requestId, Json response) = 0;
     virtual void RespondError(const std::string& requestId, std::string_view error) = 0;
+    // A control_request of the window's own (get_settings, stop_task …); its control_response comes back with
+    // this id. A provider that has no such thing ignores it.
+    virtual void Control(const std::string& /*requestId*/, Json /*request*/) {}
+    // A message of our own into the same stream as the CLI's, from any thread (a tool finished on its thread):
+    // the window gets it like a line of the CLI's, routed to the chat this process serves.
+    virtual void Notify(Json /*message*/) {}
 };
 
 }  // namespace aic

@@ -218,6 +218,18 @@ int main() {
         << R"({"type":"user","message":{"role":"user","content":"again"}})" << "\n";
     const std::vector<aic::TranscriptEntry> stopped = aic::LoadTranscript(a, "chat-3", 100, truncated);
     Expect(stopped.size() == 2 && stopped[1].text == L"again", "the CLI's note after a Stop is not a user's message");
+    // Ultracode: the call says only that it launched; the task's end comes later as a message to the model.
+    std::ofstream(historyA / L"chat-wf.jsonl")
+        << R"({"type":"user","message":{"role":"user","content":"review all"}})" << "\n"
+        << R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_9","name":"Workflow","input":{"script":"export const meta = {name: 'x'}"}}]}})" << "\n"
+        << R"({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_9","content":"Workflow launched in background. Task ID: w1\nSummary: x"}]}})" << "\n"
+        << R"({"type":"user","message":{"role":"user","content":"<task-notification>\n<task-id>w1</task-id>\n<tool-use-id>toolu_9</tool-use-id>\n<status>completed</status>\n<summary>done</summary>\n<usage><agent_count>2</agent_count><tool_uses>7</tool_uses></usage>\n</task-notification>"}})" << "\n"
+        << R"({"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"Found 3 bugs."}]}})" << "\n";
+    const std::vector<aic::TranscriptEntry> workflow = aic::LoadTranscript(a, "chat-wf", 100, truncated);
+    Expect(workflow.size() == 3 && workflow[1].kind == aic::EntryKind::Tool && workflow[1].text == L"Workflow" &&
+               workflow[1].toolAnswered && !workflow[1].toolFailed && workflow[1].toolOutput == L"агентов: 2 · вызовов: 7" &&
+               workflow[2].kind == aic::EntryKind::Assistant,
+           "an Ultracode run: its end on its call, not a message of the user's");
     // A long file: opening it reads the end, and what is shown is what the whole file would give. 6 MB here, three of
     // the end's pieces; a line of filler (the CLI's request copies) between the messages, and a call with its result.
     {
