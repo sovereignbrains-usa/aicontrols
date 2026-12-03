@@ -68,6 +68,7 @@
 #include "core/voice.h"
 #include "core/tools.h"
 #include "core/secret_label.h"
+#include "core/turn_loop.h"
 #include "core/vt_screen.h"
 
 namespace aic {
@@ -2006,9 +2007,8 @@ private:
         WPARAM generation = 0;
         bool running = false;
         bool busy = false;
-        bool stopAsked = false;  // Stop, or the double-compact halt: that turn's bare error is this, not a failure
-        int turnCompacts = 0;    // compact_boundary events since the user message went
-        bool turnWrote = false;  // a file tool of that message finished without an error
+        bool stopAsked = false;  // Stop, or the read-loop halt: that turn's bare error is this, not a failure
+        TurnLoop turnLoop;       // the calls and summaries of the message that went last
         bool stateEvents = false;
         std::string sessionId;
         std::wstring title;
@@ -2326,8 +2326,7 @@ private:
     bool running_ = false;
     bool busy_ = false;
     bool stopAsked_ = false;  // Stop was pressed: the turn's bare "error_during_execution" is his doing, not a failure
-    int turnCompacts_ = 0;    // compact_boundary events since the user message went
-    bool turnWrote_ = false;  // a file tool of that message finished without an error
+    TurnLoop turnLoop_;       // the calls and summaries of the message that went last: a read loop is stopped
     bool stateEvents_ = false;  // the CLI reports its session state; else a result ends the turn
     std::string sessionId_;
     std::wstring title_;
@@ -15076,8 +15075,7 @@ void ChatWindow::ResetChat() {
     running_ = false;
     busy_ = false;
     stopAsked_ = false;
-    turnCompacts_ = 0;
-    turnWrote_ = false;
+    turnLoop_.Reset();
     if (readingArchive_) {
         readingArchive_.reset();
         if (input_ != nullptr) {
@@ -15113,8 +15111,7 @@ void ChatWindow::SwapChat(Parked& chat) {
     swap(running_, chat.running);
     swap(busy_, chat.busy);
     swap(stopAsked_, chat.stopAsked);
-    swap(turnCompacts_, chat.turnCompacts);
-    swap(turnWrote_, chat.turnWrote);
+    swap(turnLoop_, chat.turnLoop);
     swap(stateEvents_, chat.stateEvents);
     swap(sessionId_, chat.sessionId);
     swap(title_, chat.title);
@@ -15472,8 +15469,7 @@ void ChatWindow::Submit() {
         }
     }
     runner_->agent->SendUserContent(std::move(content));
-    turnCompacts_ = 0;  // this message starts its own count; one that joins a live turn does too
-    turnWrote_ = false;
+    turnLoop_.Reset();  // this message starts its own count; one that joins a live turn does too
     Add(Kind::User, std::move(shown));
     feed_.back().images = std::move(images);
     WarnLimits();
@@ -15518,12 +15514,12 @@ void ChatWindow::OnClaude(const Json& message) {
                                   ? std::format(L"Чат сжат: {} тыс. токенов → {} тыс.; дальше {} помнит начало по сводке",
                                                 before.get<long long>() / 1000, std::max(1LL, after.get<long long>() / 1000), AgentName())
                                   : L"Чат сжат: дальше " + AgentName() + L" помнит начало по сводке");
-            // One message summed twice, with nothing written, is the read loop (30.11.2026: a turn re-read the
-            // same file until the window filled, and the unwritten work was gone). Stop that turn. A write still
-            // waiting on a card, or already running, is left to finish. One successful write keeps the turn going.
-            if (++turnCompacts_ >= 2 && !turnWrote_ && !WriteStillRunning(feed_)) {
-                Add(Kind::Notice, L"Ход остановлен: чат сжался дважды за это сообщение, а файл так и не записан. "
-                                  L"Напишите ещё раз.");
+            // The read loop (TurnLoop): summed up again, nothing written, and since the summary before only calls
+            // this turn had already made. Long reading that keeps finding new things goes on. A write still
+            // waiting on a card, or already running, is left to finish.
+            if (turnLoop_.Compacted() && !WriteStillRunning(feed_)) {
+                Add(Kind::Notice, L"Ход остановлен: чат сжался снова, а " + AgentName() +
+                                      L" после прошлого сжатия только повторял то, что уже делал. Напишите ещё раз.");
                 StopTurn();
             }
         }
@@ -15750,6 +15746,8 @@ void ChatWindow::OnClaude(const Json& message) {
     } else if (type == "aic_raw") {
         Add(Kind::Notice, ToWide(JsonStr(message, "text")));
     } else if (type == "aic_tool") {  // Grok searched the web: nobody was asked, a line says what it looked for
+        turnLoop_.Call(JsonStr(message, "name"),
+                       JsonAt(message, "input").dump(-1, ' ', false, Json::error_handler_t::replace));
         const ToolSummary summary = SummarizeTool(JsonStr(message, "name"), JsonAt(message, "input"));
         Add(Kind::Notice, summary.title + L": " + summary.detail, true);
     }
@@ -15773,6 +15771,7 @@ void ChatWindow::AskApproval(const std::string& requestId, const Json& request) 
         runner_->agent->Respond(requestId, Json{{"behavior", "deny"}, {"message", "Only AIControls tools are available here."}});
         return;
     }
+    turnLoop_.Call(name, input.dump(-1, ' ', false, Json::error_handler_t::replace));
     ToolSummary summary = SummarizeTool(name, input);
     if (RunningMode() == "plan" && !ReadOnlyTool(name) && name != "web_fetch") {  // a page only read is research
         Add(Kind::Notice, L"План: не выполнено — " + summary.title + L": " + summary.detail);
@@ -15834,7 +15833,7 @@ void ChatWindow::OnToolResult(const Json& block) {
         item.done = true;
         item.layout.reset();
         if (!item.outputError && IsProjectWrite(item.tool)) {
-            turnWrote_ = true;  // this message wrote a file: a later compact does not stop the turn
+            turnLoop_.Wrote();  // this message wrote a file: a later compact does not stop the turn
         }
         if (GrokOwnTool(item.tool)) {
             SettleGrokTool(item);
@@ -15950,8 +15949,7 @@ void ChatWindow::OnClaudeExit(const ExitInfo& exit) {
             }
             content.push_back(Json{{"type", "text"}, {"text", ToUtf8(retry)}});
             runner_->agent->SendUserContent(std::move(content));
-            turnCompacts_ = 0;
-            turnWrote_ = false;
+            turnLoop_.Reset();
             busy_ = true;
         }
         return;
