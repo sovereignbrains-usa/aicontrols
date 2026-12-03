@@ -1,11 +1,16 @@
 // By hand: how the chats of the default workspace are titled (how many still have none); --grok <folder>: a project's
-// Grok chats; --md <folder> <id>: a chat as Markdown; --open <folder> <id>: the time to open a chat (the last 200).
+// Grok chats; --md <folder> <id>: a chat as Markdown; --open <folder> <id>: the time to open a chat (the last 200);
+// --named <folder> <id>: the time to link the bare file names of its answers.
 #include <chrono>
+#include <cwctype>
+#include <filesystem>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include "core/chat_export.h"
 #include "core/claude_process.h"
+#include "core/markdown.h"
 #include "core/store.h"
 
 int wmain(int argc, wchar_t** argv) {
@@ -29,6 +34,52 @@ int wmain(int argc, wchar_t** argv) {
         }
         std::cout << entries.size() << " entries" << (truncated ? ", truncated" : "") << ", " << text << " chars, "
                   << ms.count() << " ms\n";
+        return 0;
+    }
+    if (argc > 3 && std::wstring(argv[1]) == L"--named") {  // --named <folder> <id>: bare file names in a chat's answers
+        bool truncated = false;  // looked up as the feed does (FindNamedIn), with the time it takes
+        const auto entries = aic::LoadTranscript(argv[2], aic::ToUtf8(argv[3]), 200, truncated);
+        const auto begin = std::chrono::steady_clock::now();
+        std::vector<aic::PathRuns> digests(entries.size());
+        std::vector<const aic::PathRuns*> runs;
+        for (size_t i = 0; i < entries.size(); ++i) {
+            aic::CollectPaths(entries[i].text, digests[i]);
+            aic::CollectPaths(entries[i].toolOutput, digests[i]);
+            aic::CollectPaths(aic::ToWide(entries[i].toolInput), digests[i]);
+            runs.push_back(&digests[i]);
+        }
+        const auto digested = std::chrono::steady_clock::now();
+        size_t names = 0;
+        size_t found = 0;
+        for (const auto& entry : entries) {
+            if (entry.kind != aic::EntryKind::Assistant) {
+                continue;
+            }
+            for (const aic::MdSpan& span : aic::ParseMarkdown(entry.text).spans) {
+                if ((span.flags & aic::kMdRelative) == 0 || span.url.find_first_of(L"\\/") != std::wstring::npos) {
+                    continue;
+                }
+                std::wstring lower = span.url;
+                for (wchar_t& c : lower) {
+                    c = static_cast<wchar_t>(std::towlower(c));
+                }
+                ++names;
+                const std::wstring path = aic::FindNamedIn(runs, lower, [](const std::wstring& candidate) {
+                    std::error_code error;
+                    return std::filesystem::is_regular_file(candidate, error);
+                });
+                found += !path.empty();
+            }
+        }
+        const auto ms = [](auto from, auto to) {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
+        };
+        size_t paths = 0;
+        for (const auto& digest : digests) {
+            paths += digest.size();
+        }
+        std::cout << entries.size() << " entries, " << paths << " paths in " << ms(begin, digested) << " ms; " << names
+                  << " names, " << found << " found, in " << ms(digested, std::chrono::steady_clock::now()) << " ms\n";
         return 0;
     }
     if (argc > 3 && std::wstring(argv[1]) == L"--md") {  // a chat as its Markdown file would be

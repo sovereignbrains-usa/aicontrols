@@ -1,7 +1,9 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "core/highlight.h"
@@ -41,6 +43,17 @@ bool IsRelativePath(std::wstring_view text);
 // `code` that is only a file's name: Pochta.exe, my notes.txt (an extension with a letter, no separators). Also a
 // guess, marked kMdRelative: the app links it if the file is in the project or its full path was in the chat.
 bool IsFileName(std::wstring_view text);
+
+// A text's full paths (X:\... or X:/...), each flat (JSON's \\ and / as one \) beside its lowercase: what a bare
+// file name is looked up in. A run ends where no file name goes on: a quote, a bracket, a line end, another colon
+// (C:\src\a.cpp:12: stops before the 12). At most 8192 runs per call, 1024 characters each.
+using PathRuns = std::vector<std::pair<std::wstring, std::wstring>>;
+void CollectPaths(std::wstring_view text, PathRuns& runs);
+
+// The newest full path to `name` (lowercase, no separators) in `runs`, given newest last, that `isFile` accepts.
+// Each path is asked once, and at most `mostTried` are asked: this runs while the feed is drawn. Empty if none.
+std::wstring FindNamedIn(const std::vector<const PathRuns*>& runs, std::wstring_view name,
+                         const std::function<bool(const std::wstring&)>& isFile, size_t mostTried = 32);
 
 // The text to show, without the markup, and how its runs are styled.
 struct MdText {

@@ -442,6 +442,10 @@ struct FeedItem {
     std::wstring output;       // what the tool returned
     size_t outputStart = 0;    // where it begins in the card's layout
     std::wstring made;         // the picture or video one of Grok's own tools saved
+    // FindNamed's digest: every full path the item shows, flat and lowercase beside, made once per size of the item
+    // (a streaming text grows), so a bare name is looked up in a few short runs, not in megabytes of output.
+    PathRuns paths;
+    size_t pathsOf = static_cast<size_t>(-1);
 };
 
 // A card of write_file or edit_file that wrote a file here (not on a server), or of Grok making a picture or a
@@ -534,6 +538,33 @@ std::wstring FindRelative(std::wstring path, const std::wstring& workspace) {
         }
     }
     return {};
+}
+
+// The full paths in a tool call's input, string by string: no dump of the whole call (a picture in it is megabytes).
+void CollectJsonPaths(const Json& value, PathRuns& paths) {
+    if (value.is_string()) {
+        const std::string& text = value.get_ref<const std::string&>();
+        if (text.size() <= (1u << 20) && text.find(':') != std::string::npos) {
+            CollectPaths(ToWide(text), paths);
+        }
+    } else if (value.is_structured()) {
+        for (const Json& part : value) {
+            CollectJsonPaths(part, paths);
+        }
+    }
+}
+
+// The item's paths for FindNamed: made again only when its text, output or input changed size.
+const PathRuns& ItemPaths(FeedItem& item) {
+    const size_t of = item.text.size() * 1'000'003u + item.output.size() * 31u + (item.input.is_null() ? 0 : item.input.size() + 1);
+    if (item.pathsOf != of) {
+        item.paths.clear();
+        CollectPaths(item.text, item.paths);
+        CollectPaths(item.output, item.paths);
+        CollectJsonPaths(item.input, item.paths);
+        item.pathsOf = of;
+    }
+    return item.paths;
 }
 
 std::wstring LowerExtension(const std::wstring& path) {
@@ -5453,53 +5484,19 @@ std::wstring ChatWindow::FindNamed(const std::wstring& name) {
     if (cached = FindRelative(name, workspace_); !cached.empty()) {
         return cached;
     }
-    const std::wstring needle = L"\\" + lower;
-    const auto search = [&](std::wstring text) -> std::wstring {
-        if (text.size() < needle.size()) {
-            return {};
-        }
-        std::replace(text.begin(), text.end(), L'/', L'\\');
-        std::wstring flat;  // JSON's \\ as one
-        flat.reserve(text.size());
-        for (const wchar_t c : text) {
-            if (c != L'\\' || flat.empty() || flat.back() != L'\\') {
-                flat += c;
-            }
-        }
-        std::wstring folded = flat;
-        for (wchar_t& c : folded) {
-            c = static_cast<wchar_t>(std::towlower(c));
-        }
-        for (size_t at = folded.rfind(needle); at != std::wstring::npos && at > 0; at = folded.rfind(needle, at - 1)) {
-            const size_t end = at + needle.size();
-            if (end < folded.size() && (std::iswalnum(folded[end]) != 0 || folded[end] == L'.' || folded[end] == L'_')) {
-                continue;  // Pochta.exe.bak, Pochta.exe2
-            }
-            const size_t stop = folded.find_last_of(L"\"'<>|*?`\n\r\t", at);
-            const size_t from = stop == std::wstring::npos ? 0 : stop + 1;
-            for (size_t colon = folded.rfind(L":\\", at); colon != std::wstring::npos && colon >= from + 1;
-                 colon = colon >= 1 ? folded.rfind(L":\\", colon - 1) : std::wstring::npos) {
-                const std::wstring path = flat.substr(colon - 1, end - colon + 1);
-                std::error_code error;
-                if (IsLocalPath(path) && std::filesystem::is_regular_file(path, error)) {
-                    return path;
-                }
-                if (colon < 2) {
-                    break;
-                }
-            }
-        }
-        return {};
-    };
-    for (auto item = feed_.rbegin(); item != feed_.rend() && cached.empty(); ++item) {
-        cached = search(item->text);
-        if (cached.empty()) {
-            cached = search(item->output);
-        }
-        if (cached.empty() && item->input.is_object()) {
-            cached = search(ToWide(item->input.dump()));
-        }
+    // This runs while the feed is measured, on the window's thread: only each item's path digest is read (made once),
+    // and the disk is asked a few dozen times at most. It used to flatten and lowercase every text, output and input
+    // dump once per name and walk the mentions back with rfind(needle, at - 1), which MSVC's STL can answer with `at`
+    // again: a name beside a longer one (Pochta.exe in Pochta.exe.bak) spun the window's thread for good.
+    std::vector<const PathRuns*> runs;
+    runs.reserve(feed_.size());
+    for (FeedItem& item : feed_) {
+        runs.push_back(&ItemPaths(item));
     }
+    cached = FindNamedIn(runs, lower, [](const std::wstring& path) {
+        std::error_code error;
+        return IsLocalPath(path) && std::filesystem::is_regular_file(path, error);
+    });
     return cached;
 }
 

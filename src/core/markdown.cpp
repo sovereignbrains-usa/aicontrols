@@ -316,6 +316,85 @@ bool IsLocalPath(std::wstring_view text) {
     return text.size() >= 3 && text.starts_with(L"\\\\") && IsWordChar(text[2]);
 }
 
+void CollectPaths(std::wstring_view text, PathRuns& runs) {
+    constexpr size_t kLongest = 1024;
+    constexpr size_t kMost = 8192;
+    size_t added = 0;
+    for (size_t colon = text.find(L':', 1); colon != std::wstring_view::npos && added < kMost;
+         colon = text.find(L':', colon + 1)) {
+        const wchar_t drive = text[colon - 1];
+        if (colon + 1 >= text.size() || (text[colon + 1] != L'\\' && text[colon + 1] != L'/') ||
+            !((drive >= L'A' && drive <= L'Z') || (drive >= L'a' && drive <= L'z'))) {
+            continue;
+        }
+        std::wstring flat{drive, L':'};
+        for (size_t i = colon + 1; i < text.size() && flat.size() < kLongest; ++i) {
+            wchar_t c = text[i];
+            if (c < L' ' || c == L':' || c == L'"' || c == L'\'' || c == L'<' || c == L'>' || c == L'|' || c == L'*' ||
+                c == L'?' || c == L'`') {
+                break;
+            }
+            if (c == L'/') {
+                c = L'\\';
+            }
+            if (c != L'\\' || flat.back() != L'\\') {
+                flat += c;
+            }
+        }
+        std::wstring folded = flat;
+        for (wchar_t& c : folded) {
+            c = static_cast<wchar_t>(std::towlower(c));
+        }
+        runs.emplace_back(std::move(flat), std::move(folded));
+        ++added;
+    }
+}
+
+std::wstring FindNamedIn(const std::vector<const PathRuns*>& runs, std::wstring_view name,
+                         const std::function<bool(const std::wstring&)>& isFile, size_t mostTried) {
+    if (name.empty()) {
+        return {};
+    }
+    const std::wstring needle = L"\\" + std::wstring(name);
+    std::vector<std::wstring> tried;  // a few dozen at most
+    std::vector<size_t> found;
+    for (auto item = runs.rbegin(); item != runs.rend(); ++item) {
+        if (*item == nullptr) {
+            continue;
+        }
+        for (auto run = (*item)->rbegin(); run != (*item)->rend(); ++run) {
+            const auto& [flat, folded] = *run;
+            // The places are found forward and walked back: MSVC's STL (update 202503) gave
+            // L"d:\\x\\pochta.exe.bak".rfind(L"\\pochta.exe", 3) == 4, past the position asked, so the old
+            // `at = rfind(needle, at - 1)` walk never ended and the window hung at 100% CPU.
+            found.clear();
+            for (size_t at = folded.find(needle, 1); at != std::wstring::npos; at = folded.find(needle, at + 1)) {
+                found.push_back(at);
+            }
+            for (auto place = found.rbegin(); place != found.rend(); ++place) {
+                const size_t at = *place;
+                const size_t end = at + needle.size();
+                if (end < folded.size() && (IsWordChar(folded[end]) || folded[end] == L'.' || folded[end] == L'_')) {
+                    continue;  // Pochta.exe.bak, Pochta.exe2
+                }
+                std::wstring key = folded.substr(0, end);
+                if (std::ranges::find(tried, key) != tried.end()) {
+                    continue;
+                }
+                tried.push_back(std::move(key));
+                std::wstring path = flat.substr(0, end);
+                if (isFile(path)) {
+                    return path;
+                }
+                if (tried.size() >= mostTried) {
+                    return {};
+                }
+            }
+        }
+    }
+    return {};
+}
+
 bool IsFileName(std::wstring_view text) {
     if (text.size() < 3 || text.size() > 260 || text.find_first_of(L"\\/:<>\"|*?=()[]{}`'\t\n") != std::wstring_view::npos ||
         text.front() == L' ' || text.front() == L'-' || text.front() == L'.' || text.back() == L' ') {

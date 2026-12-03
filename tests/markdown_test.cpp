@@ -211,6 +211,45 @@ int main() {
         }
         Expect(links == 1, "a file name in code is a guess, bare text is not", std::to_string(links));
     }
+    {  // a bare file name found among the full paths a chat has shown
+        aic::PathRuns older;
+        aic::PathRuns newer;
+        aic::CollectPaths(L"dir C:\\Old\\Pochta.exe\nA:\\src\\app\\chat_window.cpp:5443: void x() {}", older);
+        aic::CollectPaths(L"{\"path\":\"D:\\\\New Folder\\\\Pochta.exe\"} D:/x/Pochta.exe.bak", newer);
+        Expect(older.size() == 2 && older[1].first == L"A:\\src\\app\\chat_window.cpp", "a run ends at the next colon",
+               older.size() > 1 ? Narrow(older[1].first) : std::to_string(older.size()));
+        Expect(newer.size() == 2 && newer[0].first == L"D:\\New Folder\\Pochta.exe" &&
+                   newer[0].second == L"d:\\new folder\\pochta.exe" && newer[1].first == L"D:\\x\\Pochta.exe.bak",
+               "JSON's doubled backslashes and forward slashes are one backslash",
+               newer.empty() ? "none" : Narrow(newer[0].first));
+        const std::vector<const aic::PathRuns*> runs{&older, &newer};
+        std::vector<std::wstring> asked;
+        const auto onDisk = [&](const std::wstring& path) {
+            asked.push_back(path);
+            return path != L"D:\\New Folder\\Pochta.exe";  // that one was deleted since
+        };
+        Expect(aic::FindNamedIn(runs, L"pochta.exe", onDisk) == L"C:\\Old\\Pochta.exe",
+               "the newest mention that is still there; .bak is another file");
+        Expect(asked.size() == 2, "each path asked once", std::to_string(asked.size()));
+        Expect(aic::FindNamedIn(runs, L"chat_window.cpp", onDisk) == L"A:\\src\\app\\chat_window.cpp",
+               "a path in grep output");
+        aic::PathRuns many;
+        std::wstring output;
+        for (int i = 0; i < 20000; ++i) {
+            output += L"E:\\gone\\" + std::to_wstring(i) + L"\\x.txt\n";
+        }
+        output += std::wstring(4'000'000, L'a');  // a long tail with no drive in it
+        aic::CollectPaths(output, many);
+        size_t calls = 0;
+        const std::vector<const aic::PathRuns*> big{&many};
+        Expect(aic::FindNamedIn(big, L"x.txt", [&](const std::wstring&) {
+                   ++calls;
+                   return false;
+               }).empty() &&
+                   calls == 32,
+               "a name that is nowhere asks the disk a bounded number of times", std::to_string(calls));
+        Expect(many.size() == 8192, "runs per text are bounded", std::to_string(many.size()));
+    }
     std::cout << (failures == 0 ? "all passed\n" : "FAILED\n");
     return failures == 0 ? 0 : 1;
 }
