@@ -174,7 +174,7 @@ int main() {
     }
     {
         using aic::IsRelativePath;
-        Expect(IsRelativePath(L"Desktop\\packetlab-подписка.txt") && IsRelativePath(L"src/app/a.cpp:12:5") &&
+        Expect(IsRelativePath(L"Desktop\\vpn-подписка.txt") && IsRelativePath(L"src/app/a.cpp:12:5") &&
                    IsRelativePath(L"~\\x") && IsRelativePath(L".\\run.bat") && IsRelativePath(L"%APPDATA%\\AIControls") &&
                    IsRelativePath(L"Desktop\\my file.txt") && IsRelativePath(L"Рабочий стол\\заметка"),
                "relative paths");

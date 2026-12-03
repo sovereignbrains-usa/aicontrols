@@ -134,19 +134,20 @@ std::vector<uint8_t> Encode(IWICImagingFactory* wic, IWICBitmapSource* source, R
     return StreamBytes(stream.get());
 }
 
-// A decoded picture into an attachment: the original bytes when they already fit the API,
-// else scaled to 1568 px and re-encoded (PNG, or JPEG when PNG is still too big).
 // Scaled to 1568 px and re-encoded (PNG, or JPEG when PNG is still too big). A video frame always comes through
-// here: Media Foundation's RGB32 is not a file the API would take as-is.
-Attachment FromSource(IWICImagingFactory* wic, IWICBitmapSource* source, std::wstring name) {
+// here, and always as JPEG (`photo`): Media Foundation's RGB32 is not a file the API would take as-is, and eight
+// PNG frames of a film run to megabytes each, near the request's limit.
+Attachment FromSource(IWICImagingFactory* wic, IWICBitmapSource* source, std::wstring name, bool photo = false) {
     Attachment attachment;
     attachment.type = Attachment::Type::Image;
     attachment.name = std::move(name);
     const wil::com_ptr<IWICBitmapSource> fitted = Fit(wic, source, kImageSide);
-    std::vector<uint8_t> bytes =
-        Encode(wic, Convert(wic, fitted.get(), GUID_WICPixelFormat32bppBGRA).get(), GUID_ContainerFormatPng);
-    attachment.mediaType = "image/png";
-    if (bytes.size() > kImageBytes) {
+    std::vector<uint8_t> bytes;
+    if (!photo) {
+        bytes = Encode(wic, Convert(wic, fitted.get(), GUID_WICPixelFormat32bppBGRA).get(), GUID_ContainerFormatPng);
+        attachment.mediaType = "image/png";
+    }
+    if (photo || bytes.size() > kImageBytes) {
         bytes = Encode(wic, Convert(wic, fitted.get(), GUID_WICPixelFormat24bppBGR).get(), GUID_ContainerFormatJpeg);
         attachment.mediaType = "image/jpeg";
     }
@@ -418,6 +419,27 @@ std::vector<Attachment> LoadVideoFrames(IWICImagingFactory* wic, const std::wstr
                 continue;
             }
 
+            // H.264 codes 1080 lines as 1088: the aperture says which part is the picture, the rest is padding.
+            UINT32 left = 0;
+            UINT32 top = 0;
+            UINT32 shownWidth = width;
+            UINT32 shownHeight = height;
+            for (const GUID& key : {MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_GEOMETRIC_APERTURE}) {
+                MFVideoArea area{};
+                UINT32 size = 0;
+                if (SUCCEEDED(mediaType->GetBlob(key, reinterpret_cast<UINT8*>(&area), sizeof(area), &size)) &&
+                    size == sizeof(area) && area.OffsetX.value >= 0 && area.OffsetY.value >= 0 && area.Area.cx > 0 &&
+                    area.Area.cy > 0 &&
+                    static_cast<uint64_t>(area.OffsetX.value) + static_cast<uint64_t>(area.Area.cx) <= width &&
+                    static_cast<uint64_t>(area.OffsetY.value) + static_cast<uint64_t>(area.Area.cy) <= height) {
+                    left = static_cast<UINT32>(area.OffsetX.value);
+                    top = static_cast<UINT32>(area.OffsetY.value);
+                    shownWidth = static_cast<UINT32>(area.Area.cx);
+                    shownHeight = static_cast<UINT32>(area.Area.cy);
+                    break;
+                }
+            }
+
             LONG stride = static_cast<LONG>(width) * 4;
             UINT32 storedStride = 0;
             if (SUCCEEDED(mediaType->GetUINT32(MF_MT_DEFAULT_STRIDE, &storedStride))) {
@@ -433,7 +455,8 @@ std::vector<Attachment> LoadVideoFrames(IWICImagingFactory* wic, const std::wstr
                 continue;
             }
 
-            std::vector<uint8_t> bgra(rowBytes * height);
+            const size_t shownRowBytes = static_cast<size_t>(shownWidth) * 4;
+            std::vector<uint8_t> bgra(shownRowBytes * shownHeight);
             {
                 wil::com_ptr<IMFMediaBuffer> buffer;
                 if (FAILED(sample->ConvertToContiguousBuffer(buffer.put()))) {
@@ -448,11 +471,12 @@ std::vector<Attachment> LoadVideoFrames(IWICImagingFactory* wic, const std::wstr
                 if (static_cast<uint64_t>(absStride) * height > available) {
                     continue;
                 }
-                for (UINT32 y = 0; y < height; ++y) {
-                    const size_t from = stride >= 0 ? static_cast<size_t>(y) : static_cast<size_t>(height - 1 - y);
-                    uint8_t* dst = bgra.data() + static_cast<size_t>(y) * rowBytes;
-                    std::memcpy(dst, data + from * absStride, rowBytes);
-                    for (UINT32 x = 0; x < width; ++x) {
+                for (UINT32 y = 0; y < shownHeight; ++y) {
+                    const UINT32 row = top + y;
+                    const size_t from = stride >= 0 ? static_cast<size_t>(row) : static_cast<size_t>(height - 1 - row);
+                    uint8_t* dst = bgra.data() + static_cast<size_t>(y) * shownRowBytes;
+                    std::memcpy(dst, data + from * absStride + static_cast<size_t>(left) * 4, shownRowBytes);
+                    for (UINT32 x = 0; x < shownWidth; ++x) {
                         dst[x * 4 + 3] = 255;
                     }
                 }
@@ -460,13 +484,13 @@ std::vector<Attachment> LoadVideoFrames(IWICImagingFactory* wic, const std::wstr
 
             wil::com_ptr<IWICBitmap> bitmap;
             if (bgra.size() > 0xFFFFFFFFULL ||
-                FAILED(wic->CreateBitmapFromMemory(width, height, GUID_WICPixelFormat32bppBGRA,
-                                                   static_cast<UINT>(rowBytes), static_cast<UINT>(bgra.size()), bgra.data(),
-                                                   bitmap.put()))) {
+                FAILED(wic->CreateBitmapFromMemory(shownWidth, shownHeight, GUID_WICPixelFormat32bppBGRA,
+                                                   static_cast<UINT>(shownRowBytes), static_cast<UINT>(bgra.size()),
+                                                   bgra.data(), bitmap.put()))) {
                 continue;
             }
             const std::wstring clock = FrameClock(time);
-            Attachment frame = FromSource(wic, bitmap.get(), name + L" · " + clock);
+            Attachment frame = FromSource(wic, bitmap.get(), name + L" · " + clock, true);
             if (frame.base64.empty()) {
                 continue;
             }

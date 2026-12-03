@@ -214,6 +214,21 @@ void StampLink(const std::wstring& path, bool create) {
     if (FAILED(link.As(&store))) {
         return;
     }
+    if (exists) {  // stamped before: the file is not written again at every start
+        PROPVARIANT oldId{};
+        PROPVARIANT oldClsid{};
+        const bool same = SUCCEEDED(store->GetValue(PKEY_AppUserModel_ID, &oldId)) && oldId.vt == VT_LPWSTR &&
+                          oldId.pwszVal != nullptr &&
+                          CompareStringOrdinal(oldId.pwszVal, -1, kAppUserModelId, -1, FALSE) == CSTR_EQUAL &&
+                          SUCCEEDED(store->GetValue(PKEY_AppUserModel_ToastActivatorCLSID, &oldClsid)) &&
+                          oldClsid.vt == VT_CLSID && oldClsid.puuid != nullptr &&
+                          IsEqualCLSID(*oldClsid.puuid, kActivatorClsid);
+        PropVariantClear(&oldId);
+        PropVariantClear(&oldClsid);
+        if (same) {
+            return;
+        }
+    }
     PROPVARIANT id{};
     if (SUCCEEDED(InitPropVariantFromString(kAppUserModelId, &id))) {
         store->SetValue(PKEY_AppUserModel_ID, id);
@@ -250,14 +265,32 @@ void RegisterActivatorKey() {
     }
     const std::wstring subkey = std::wstring(L"Software\\Classes\\CLSID\\") + guid + L"\\LocalServer32";
     HKEY key = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, subkey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) !=
-        ERROR_SUCCESS) {
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, subkey.c_str(), 0, nullptr, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, nullptr,
+                        &key, nullptr) != ERROR_SUCCESS) {
         return;
     }
+    const auto close = wil::scope_exit([key] { RegCloseKey(key); });
     const std::wstring command = L"\"" + ExePath() + L"\"";
+    wchar_t current[MAX_PATH + 3]{};
+    DWORD size = sizeof(current) - sizeof(wchar_t);
+    const bool read = RegQueryValueExW(key, nullptr, nullptr, nullptr, reinterpret_cast<BYTE*>(current), &size) ==
+                      ERROR_SUCCESS;
+    if (read && CompareStringOrdinal(current, -1, command.c_str(), -1, TRUE) == CSTR_EQUAL) {
+        return;
+    }
+    // A copy run from elsewhere (a build folder) does not take a notification's click from the installed one:
+    // it writes itself in only when nothing is there yet or what is there is gone.
+    if (read && !InstalledCopy()) {
+        std::wstring target = current;
+        if (target.size() >= 2 && target.front() == L'"') {
+            target = target.substr(1, target.find(L'"', 1) - 1);
+        }
+        if (GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            return;
+        }
+    }
     const DWORD bytes = static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t));
     RegSetValueExW(key, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(command.c_str()), bytes);
-    RegCloseKey(key);
 }
 
 struct RecentNotice {

@@ -1,15 +1,22 @@
 // Pictures kept for the chat: saved once by their content, read back as previews. Exit code 0: all passed.
 // Also the secret field: another thread's read gets nothing, and a capture of the reveal window is painted over.
 #include <windows.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
 #include <wincodec.h>
+#include <wincrypt.h>
 
 #include <atomic>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <wil/com.h>
+#include <wil/resource.h>
 
 #include "core/attachment.h"
 #include "core/secret_guard.h"
@@ -28,6 +35,79 @@ void Expect(bool ok, const char* what) {
 // A 1x1 PNG.
 constexpr const char* kPixel =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+
+// A second of 1920x1080 H.264, written by Windows' own encoder: it codes 1088 lines and says 1080 are the picture.
+// False when this Windows has no H.264 encoder (an N edition without the media pack): the clip check is skipped.
+bool WriteClip(const std::wstring& path) {
+    constexpr UINT32 kWidth = 1920;
+    constexpr UINT32 kHeight = 1080;
+    constexpr UINT32 kFrames = 30;
+    constexpr LONGLONG kFrame = 10'000'000 / 30;
+    if (FAILED(MFStartup(MF_VERSION))) {
+        return false;
+    }
+    const auto shutdown = wil::scope_exit([] { MFShutdown(); });
+    wil::com_ptr<IMFSinkWriter> writer;
+    wil::com_ptr<IMFMediaType> out;
+    wil::com_ptr<IMFMediaType> in;
+    DWORD stream = 0;
+    if (FAILED(MFCreateSinkWriterFromURL(path.c_str(), nullptr, nullptr, writer.put())) ||
+        FAILED(MFCreateMediaType(out.put())) || FAILED(MFCreateMediaType(in.put()))) {
+        return false;
+    }
+    for (IMFMediaType* type : {out.get(), in.get()}) {
+        type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+        MFSetAttributeSize(type, MF_MT_FRAME_SIZE, kWidth, kHeight);
+        MFSetAttributeRatio(type, MF_MT_FRAME_RATE, 30, 1);
+        MFSetAttributeRatio(type, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+    }
+    out->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
+    out->SetUINT32(MF_MT_AVG_BITRATE, 2'000'000);
+    in->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+    if (FAILED(writer->AddStream(out.get(), &stream)) || FAILED(writer->SetInputMediaType(stream, in.get(), nullptr)) ||
+        FAILED(writer->BeginWriting())) {
+        return false;
+    }
+    const DWORD bytes = kWidth * kHeight * 4;
+    for (UINT32 i = 0; i < kFrames; ++i) {
+        wil::com_ptr<IMFMediaBuffer> buffer;
+        wil::com_ptr<IMFSample> sample;
+        BYTE* data = nullptr;
+        if (FAILED(MFCreateMemoryBuffer(bytes, buffer.put())) || FAILED(buffer->Lock(&data, nullptr, nullptr))) {
+            return false;
+        }
+        std::memset(data, static_cast<int>(40 + i * 4), bytes);
+        buffer->Unlock();
+        buffer->SetCurrentLength(bytes);
+        if (FAILED(MFCreateSample(sample.put())) || FAILED(sample->AddBuffer(buffer.get())) ||
+            FAILED(sample->SetSampleTime(i * kFrame)) || FAILED(sample->SetSampleDuration(kFrame)) ||
+            FAILED(writer->WriteSample(stream, sample.get()))) {
+            return false;
+        }
+    }
+    return SUCCEEDED(writer->Finalize());
+}
+
+// The size of the picture an attachment carries (its base64 decoded and read by WIC).
+bool PictureSize(IWICImagingFactory* wic, const std::string& base64, UINT& width, UINT& height) {
+    DWORD size = 0;
+    if (!CryptStringToBinaryA(base64.c_str(), static_cast<DWORD>(base64.size()), CRYPT_STRING_BASE64, nullptr, &size,
+                              nullptr, nullptr)) {
+        return false;
+    }
+    std::vector<BYTE> bytes(size);
+    wil::com_ptr<IWICStream> stream;
+    wil::com_ptr<IWICBitmapDecoder> decoder;
+    wil::com_ptr<IWICBitmapFrameDecode> frame;
+    return CryptStringToBinaryA(base64.c_str(), static_cast<DWORD>(base64.size()), CRYPT_STRING_BASE64, bytes.data(),
+                                &size, nullptr, nullptr) &&
+           SUCCEEDED(wic->CreateStream(stream.put())) &&
+           SUCCEEDED(stream->InitializeFromMemory(bytes.data(), size)) &&
+           SUCCEEDED(wic->CreateDecoderFromStream(stream.get(), nullptr, WICDecodeMetadataCacheOnDemand,
+                                                  decoder.put())) &&
+           SUCCEEDED(decoder->GetFrame(0, frame.put())) && SUCCEEDED(frame->GetSize(&width, &height));
+}
 
 // A stand-in for a secret. The failure text never includes it.
 constexpr wchar_t kProbe[] = L"zz91-field-probe";
@@ -304,6 +384,24 @@ int main() {
         Expect(aic::IsVideoAttachment(L"C:\\clip.MP4") && aic::IsVideoAttachment(L"a.webm") &&
                    aic::IsVideoAttachment(L"b.mov") && !aic::IsVideoAttachment(L"frame.png"),
                "only mp4, webm and mov count as video");
+
+        const std::wstring clip = (scratch / L"clip.mp4").wstring();
+        if (WriteClip(clip)) {
+            const std::vector<aic::Attachment> frames = aic::LoadVideoFrames(wic.get(), clip, videoError);
+            // Two asks, but the encoder may put one keyframe in the whole second, and a seek lands on a keyframe.
+            Expect(!frames.empty() && frames.size() <= 2, "a second of video is one or two frames");
+            UINT frameWidth = 0;
+            UINT frameHeight = 0;
+            Expect(!frames.empty() && frames.front().mediaType == "image/jpeg", "a video frame goes as JPEG");
+            Expect(!frames.empty() && PictureSize(wic.get(), frames.front().base64, frameWidth, frameHeight) &&
+                       frameWidth == 1568 && frameHeight == 882,
+                   "H.264's 1088 coded lines are cut to the 1080 of the picture (1568x882, not 1568x888)");
+            if (frameWidth != 1568 || frameHeight != 882) {
+                std::cerr << "  frame: " << frameWidth << "x" << frameHeight << "\n";
+            }
+        } else {
+            std::cout << "no H.264 encoder here: the clip check is skipped\n";
+        }
     }
     fs::remove_all(scratch, error);
     SecretFieldGuard();

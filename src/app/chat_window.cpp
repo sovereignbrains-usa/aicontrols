@@ -152,6 +152,14 @@ struct VoiceResult {
     std::string error;
 };
 
+constexpr UINT kVideoFrames = WM_APP + 23;  // VideoFrames*: a video's frames, read off the window's thread
+
+struct VideoFrames {
+    std::string draft;  // the chat whose input the video was dropped on
+    std::vector<Attachment> frames;
+    std::wstring error;
+};
+
 struct CloneDone {
     bool ok = false;
     std::wstring folder;
@@ -1153,7 +1161,9 @@ bool AskYesNo(HWND owner, const std::wstring& question, const std::wstring& note
     guard.previous = GetFocus();
     EnableWindow(owner, FALSE);
     guard.on = true;
-    guard.dialog = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"AIControlsAsk", L"", WS_POPUP,
+    // Not topmost: an owned window already stands over its owner, and a topmost one kept the shade and the
+    // question over every other program after Alt+Tab.
+    guard.dialog = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, L"AIControlsAsk", L"", WS_POPUP,
                                    origin.x, origin.y, pxW, pxH, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (guard.dialog != nullptr) {
         EnableWindow(guard.dialog, TRUE);  // an owned window of a disabled owner can come up disabled
@@ -1873,6 +1883,8 @@ private:
     void PaintAttachments(const Geometry& g);
     void PickFiles();
     void AttachFile(const std::wstring& path);
+    void NextVideo();                         // the next queued video, on its own thread
+    void OnVideoFrames(VideoFrames& result);  // its frames, back on this thread
     void AttachClipboardImage();
     void PasteClipboard();
     void ShowInputMenu(POINT screen);
@@ -2104,6 +2116,10 @@ private:
     Recorder recorder_;
     bool transcribing_ = false;
     std::thread voiceThread_;
+    // A video is decoded off this thread (eight seeks into a 4K film took the window for seconds); the next waits.
+    std::thread videoThread_;
+    std::deque<std::pair<std::wstring, std::string>> videoQueue_;  // path, the draft it goes to
+    bool videoBusy_ = false;
     std::atomic<bool> usageRunning_ = false;
     std::thread memoryThread_;
     size_t journalUnseen_ = 0;  // the bug's red dot: lines not reviewed yet (opening the journal does not clear it)
@@ -2316,6 +2332,8 @@ private:
     std::string chainFrom_;
     uint64_t lastSent_ = 0;  // the user's last message in it, FILETIME ticks: its place in the list
     SecretStore secrets_{SecretStore::DefaultPath()};
+    mutable SecretLabels secretLabels_;  // secret-labels.json beside the secrets: names, hints, groups of one's own
+    mutable std::optional<std::filesystem::file_time_type> secretLabelsTime_;
     std::unique_ptr<Runner> runner_ = std::make_unique<Runner>(secrets_);  // the open chat's
     // The chats that go on while another one is open (28.10.2026, his: Grok sits idle while Claude works in another
     // chat): one that answers when the user leaves it keeps its process, and opened again it is as it was.
@@ -2984,6 +3002,11 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
     case kVoiceText: {
         const std::unique_ptr<VoiceResult> payload(reinterpret_cast<VoiceResult*>(lParam));
         OnVoiceText(*payload);
+        return 0;
+    }
+    case kVideoFrames: {
+        const std::unique_ptr<VideoFrames> payload(reinterpret_cast<VideoFrames*>(lParam));
+        OnVideoFrames(*payload);
         return 0;
     }
     case kUsage: {
@@ -3762,7 +3785,8 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
             webController_.reset();
             webView_.reset();
         }
-        authCancel_ = true;  // a sign-in in progress ends at once
+        authCancel_ = true;   // a sign-in in progress ends at once
+        setupCancel_ = true;  // and `grok logout`, which runs on the same thread with the setup's flag
         if (authThread_.joinable()) {
             authThread_.join();
         }
@@ -3783,6 +3807,10 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
         recorder_.Stop();
         if (voiceThread_.joinable()) {
             voiceThread_.join();
+        }
+        videoQueue_.clear();
+        if (videoThread_.joinable()) {
+            videoThread_.join();
         }
         if (memoryThread_.joinable()) {  // a push under way finishes: what was saved is not cut in half
             memoryThread_.join();
@@ -6955,13 +6983,29 @@ std::vector<ChatWindow::SecretLine> ChatWindow::SecretLines() const {
         SecretFace face;
         std::string name;
     };
+    // The person's own labels, read again only when the file changed (this runs at every paint of the panel).
+    const std::filesystem::path labelsFile =
+        std::filesystem::path(SecretStore::DefaultPath()).parent_path() / L"secret-labels.json";
+    std::error_code missing;
+    const auto written = std::filesystem::last_write_time(labelsFile, missing);
+    if (missing) {
+        secretLabels_.clear();
+        secretLabelsTime_.reset();
+    } else if (secretLabelsTime_ != written) {
+        secretLabelsTime_ = written;
+        std::ifstream in(labelsFile, std::ios::binary);
+        secretLabels_ = ParseSecretLabels(std::string(std::istreambuf_iterator<char>(in), {}));
+    }
     std::vector<Row> rows;
     for (const std::string& name : secrets_.Names()) {
-        rows.push_back({DescribeSecret(name), name});
+        rows.push_back({DescribeSecret(name, secretLabels_), name});
     }
     std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
         if (a.face.group != b.face.group) {
             return a.face.group < b.face.group;
+        }
+        if (a.face.heading != b.face.heading) {  // headings of one's own share a group
+            return a.face.heading < b.face.heading;
         }
         if (a.face.rank != b.face.rank) {
             return a.face.rank < b.face.rank;
@@ -8412,9 +8456,18 @@ void ChatWindow::UpdateGrokCli() {
                           std::ranges::any_of(parked_, [](const std::unique_ptr<Parked>& chat) {
                               return chat->busy && chat->runner->agent == &chat->runner->grok;
                           });
+    if (savingMemory_) {  // its own `grok` would lose the file under it; the memory is not cut in half
+        Flash(L"Grok записывает память: обнови, когда закончит", 4000);
+        return;
+    }
     if (grokBusy && MessageBoxW(hwnd_, L"Сейчас Grok отвечает. Обновление прервёт ответ. Продолжить?", L"AIControls",
                                 MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
         return;
+    }
+    if (titleThread_.joinable()) {  // a title being thought up gives way: the chat keeps its first phrase
+        titleCancel_ = true;
+        titleThread_.join();
+        titleCancel_ = false;
     }
     if (setupThread_.joinable()) {
         setupThread_.join();
@@ -9027,8 +9080,11 @@ void ChatWindow::PaintConnect(const Geometry& g) {
             // Quiet, beside the account. Another row at work keeps the check; Claude's status keeps the arc.
             const bool leaving = connectRow_ == kNoLink && !(i == kClaudeLink && authWorking_);
             if (leaving) {
-                Fill(button, 8.f, onButton ? kLine : kWindow);
-                Text(L"Выйти", button_.get(), button, kPrimary);
+                // Pale while another sign-in, the CLI's setup or a sign-out runs: the click is not taken then
+                // (HitTest), and a button that looks ready but does nothing reads as broken.
+                const bool free = !authWorking_ && !githubBusy_ && !setupBusy_ && !claudeLeaving_ && !grokLeaving_;
+                Fill(button, 8.f, onButton && free ? kLine : kWindow, free ? 1.f : 0.45f);
+                Text(L"Выйти", button_.get(), button, free ? kPrimary : kSecondary);
             } else if (i == kClaudeLink && authWorking_ && connectRow_ == kNoLink) {
                 spinner({button.right - 14.f, middle}, kAccent);
             } else {
@@ -11176,17 +11232,8 @@ void ChatWindow::PickFiles() {
 void ChatWindow::AttachFile(const std::wstring& path) {
     std::wstring error;
     if (IsVideoAttachment(path)) {
-        std::vector<Attachment> frames = LoadVideoFrames(wic_.get(), path, error);
-        if (frames.empty()) {
-            Flash(error.empty() ? std::wstring(L"Ролик не прочитался") : error, 5000);
-            return;
-        }
-        const size_t count = frames.size();
-        for (Attachment& frame : frames) {
-            attachments_.push_back(std::move(frame));
-        }
-        Attached();
-        Flash(L"Ролик: " + Counted(count, L"кадр", L"кадра", L"кадров"), 3000);
+        videoQueue_.emplace_back(path, OpenDraftKey());
+        NextVideo();
         return;
     }
     if (std::optional<Attachment> attachment = LoadAttachment(wic_.get(), path, error)) {
@@ -11195,6 +11242,64 @@ void ChatWindow::AttachFile(const std::wstring& path) {
     } else {
         Flash(error, 5000);
     }
+}
+
+void ChatWindow::NextVideo() {
+    if (videoBusy_ || videoQueue_.empty()) {
+        return;
+    }
+    auto [path, draft] = std::move(videoQueue_.front());
+    videoQueue_.pop_front();
+    videoBusy_ = true;
+    if (videoThread_.joinable()) {
+        videoThread_.join();  // the last one posted its frames and is on its way out
+    }
+    Flash(L"Читаю ролик «" + std::filesystem::path(path).filename().wstring() + L"»…", 30000);
+    const HWND hwnd = hwnd_;
+    videoThread_ = std::thread([hwnd, path = std::move(path), draft = std::move(draft)] {
+        auto result = std::make_unique<VideoFrames>();
+        result->draft = draft;
+        // Its own WIC: the window's factory lives in the window's apartment. The bitmaps it makes are plain memory.
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        {
+            wil::com_ptr<IWICImagingFactory> wic;
+            if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                           IID_PPV_ARGS(wic.put())))) {
+                result->frames = LoadVideoFrames(wic.get(), path, result->error);
+            } else {
+                result->error = std::filesystem::path(path).filename().wstring() + L": файл не открылся";
+            }
+            if (PostMessageW(hwnd, kVideoFrames, 0, reinterpret_cast<LPARAM>(result.get()))) {
+                result.release();
+            } else {
+                result.reset();  // the window is gone: its bitmaps go before COM does
+            }
+        }
+        if (SUCCEEDED(com)) {
+            CoUninitialize();
+        }
+    });
+}
+
+void ChatWindow::OnVideoFrames(VideoFrames& result) {
+    videoBusy_ = false;
+    const size_t count = result.frames.size();
+    if (count == 0) {
+        Flash(result.error.empty() ? std::wstring(L"Ролик не прочитался") : result.error, 5000);
+    } else if (result.draft == OpenDraftKey()) {
+        for (Attachment& frame : result.frames) {
+            attachments_.push_back(std::move(frame));
+        }
+        Attached();
+        Flash(L"Ролик: " + Counted(count, L"кадр", L"кадра", L"кадров"), 3000);
+    } else {  // another chat is open now: the frames wait in the input of the one they were dropped on
+        Draft& draft = drafts_[result.draft];
+        for (Attachment& frame : result.frames) {
+            draft.attachments.push_back(std::move(frame));
+        }
+        Flash(L"Ролик: " + Counted(count, L"кадр", L"кадра", L"кадров") + L" — в черновике того чата", 4000);
+    }
+    NextVideo();
 }
 
 void ChatWindow::AttachClipboardImage() {

@@ -6,7 +6,7 @@ Visual Studio 2022 Build Tools (MSVC, C++23), CMake 3.28+, Ninja и [vcpkg](http
 ```bat
 tools\build.cmd dev        :: build\dev\aicontrols.exe (Debug)
 tools\build.cmd dist       :: build\dist\aicontrols.exe (Release)
-tools\dist.cmd 0.1.137     :: + установщик build\installer\AIControls-Setup-0.1.137.exe (Inno Setup 6)
+tools\dist.cmd 0.1.138     :: + установщик build\installer\AIControls-Setup-0.1.138.exe (Inno Setup 6)
 tools\build.cmd analyze    :: то же с MSVC /analyze — перед каждым пушем
 ctest --test-dir build\dev :: тесты ядра
 ```
@@ -53,7 +53,7 @@ tests      тесты ядра; tests/probes — пробники, запуск�
 docs       протокол claude.exe: docs/protocol.md
 ```
 
-Настройки — `%APPDATA%\AIControls\settings.json`, секреты — `%APPDATA%\AIControls\secrets.bin`,
+Настройки — `%APPDATA%\AIControls\settings.json`, секреты — `%APPDATA%\AIControls\secrets.bin`, подписи секретов — `secret-labels.json` рядом,
 связка частей одного чата — `%APPDATA%\AIControls\chats.json`.
 Журнал сбоев — `%LOCALAPPDATA%\AIControls\journal.jsonl`.
 Сами чаты лежат у CLI: Claude — `%USERPROFILE%\.claude\projects`, Grok — `%USERPROFILE%\.grok\sessions`.

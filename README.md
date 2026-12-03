@@ -2,7 +2,7 @@ English · [Русский](README.ru.md)
 
 # AIControls
 
-[![release 0.1.135](https://img.shields.io/badge/release-0.1.135-4c92ff)](https://github.com/sovereignbrains-usa/aicontrols/releases)
+[![release 0.1.138](https://img.shields.io/badge/release-0.1.138-4c92ff)](https://github.com/sovereignbrains-usa/aicontrols/releases)
 [![MIT](https://img.shields.io/github/license/sovereignbrains-usa/aicontrols)](LICENSE)
 [![build](https://github.com/sovereignbrains-usa/aicontrols/actions/workflows/build.yml/badge.svg)](https://github.com/sovereignbrains-usa/aicontrols/actions/workflows/build.yml)
 
@@ -13,7 +13,7 @@ C++23, Win32, Direct2D and DirectWrite. No Electron, one exe.
 > Not an official Anthropic or xAI product. “Claude” is a trademark of Anthropic.
 > The client starts the `claude.exe` and `grok.exe` you already installed and talks to them.
 
-Current build: **0.1.137**.
+Current build: **0.1.138**.
 
 ## What it does
 
@@ -74,7 +74,7 @@ Installers are on the [releases](https://github.com/sovereignbrains-usa/aicontro
 
 ## Where your files are
 
-Settings: `%APPDATA%\AIControls\settings.json`. Secrets: `%APPDATA%\AIControls\secrets.bin`. Which parts belong to one chat: `%APPDATA%\AIControls\chats.json`.
+Settings: `%APPDATA%\AIControls\settings.json`. Secrets: `%APPDATA%\AIControls\secrets.bin`; their headings and names in the list, yours only: `%APPDATA%\AIControls\secret-labels.json`, e.g. `{ "ssh root@203.0.113.10": { "heading": "Серверы", "title": "Мой VPS", "hint": "Амстердам", "rank": 0 } }` (fields optional; `leaked` marks a value seen in a chat). Which parts belong to one chat: `%APPDATA%\AIControls\chats.json`.
 The failure journal: `%LOCALAPPDATA%\AIControls\journal.jsonl`. Bookmarks: `%LOCALAPPDATA%\AIControls\bookmarks.json`, site icons in `favicons\`.
 The chats themselves stay with the CLI. Claude: `%USERPROFILE%\.claude\projects`. Grok: `%USERPROFILE%\.grok\sessions`.
 
