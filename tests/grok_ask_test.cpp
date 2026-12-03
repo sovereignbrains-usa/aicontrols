@@ -2,6 +2,7 @@
 #include <iostream>
 #include <string>
 
+#include "core/cheap_ask.h"
 #include "core/grok_process.h"
 
 namespace {
@@ -74,6 +75,52 @@ int main() {
         const aic::GrokAskJson parsed =
             aic::ParseGrokAsk(R"({"error":"model overloaded","stopReason":"error"})");
         Expect(!parsed.ok && parsed.error == "model overloaded", "an error string wins over the stop reason");
+    }
+    {
+        // What grok.exe printed on 03.12.2026 with the balance spent.
+        const aic::GrokAskJson parsed = aic::ParseGrokAsk(
+            R"({"type":"error","message":"Internal error: {\n  \"message\": \"API error (status 402 Payment Required): Grok Build usage balance exhausted\",\n  \"http_status\": 402\n}","cwd":"C:\\Users\\u\\AppData\\Local\\Temp\\aicontrols-title"})");
+        Expect(!parsed.ok && parsed.status == 402 &&
+                   parsed.error == "API error (status 402 Payment Required): Grok Build usage balance exhausted" &&
+                   parsed.cwd == "C:\\Users\\u\\AppData\\Local\\Temp\\aicontrols-title",
+               "a type:error object gives the API's message and status");
+        Expect(aic::GrokFailure(parsed.error, parsed.status) == "кончился баланс (402)", "402 reads as the balance");
+    }
+    {
+        const aic::GrokAskJson parsed =
+            aic::ParseGrokAsk(R"({"type":"error","message":"API error (status 429 Too Many Requests): slow down"})");
+        Expect(!parsed.ok && parsed.status == 429, "a status in plain words is found too");
+    }
+    {
+        const aic::GrokAskJson parsed = aic::ParseGrokAsk(R"({"type":"error","message":"socket closed"})");
+        Expect(!parsed.ok && parsed.status == 0 && parsed.error == "socket closed", "an error with no status");
+        Expect(aic::GrokFailure(parsed.error, parsed.status) == "socket closed", "its own words else");
+        Expect(aic::GrokFailure("grok.exe not found", 0) == "grok.exe не найден", "no grok.exe reads in Russian");
+    }
+    {
+        const aic::GrokAskJson parsed = aic::ParseGrokAsk(R"({"type":"progress","message":"thinking"})");
+        Expect(!parsed.ok && parsed.error == "no answer", "another type is no answer");
+    }
+    {
+        const aic::ClaudeAskJson parsed = aic::ParseClaudeAsk(
+            "warning: something\n"
+            R"({"type":"result","subtype":"success","is_error":false,"api_error_status":null,"result":"Починка названий"})"
+            "\n");
+        Expect(parsed.ok && parsed.text == "Починка названий", "claude's success result is the answer");
+    }
+    {
+        const aic::ClaudeAskJson parsed = aic::ParseClaudeAsk(
+            R"({"type":"result","subtype":"success","is_error":true,"api_error_status":401,"result":"Invalid API key"})");
+        Expect(!parsed.ok && parsed.error == "Invalid API key (401)", "claude's is_error is a failure");
+    }
+    {
+        const aic::ClaudeAskJson parsed =
+            aic::ParseClaudeAsk(R"({"type":"result","subtype":"error_max_turns","is_error":false})");
+        Expect(!parsed.ok && parsed.error == "error_max_turns", "claude's error subtype is a failure");
+    }
+    {
+        const aic::ClaudeAskJson parsed = aic::ParseClaudeAsk("not logged in");
+        Expect(!parsed.ok && parsed.error == "no answer", "no object from claude is no answer");
     }
     return failures == 0 ? 0 : 1;
 }

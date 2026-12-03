@@ -331,7 +331,7 @@ void AttachToastWindow(HWND window) {
         const std::lock_guard lock(g_mu);
         g_hwnd = window;
     }
-    CoResumeClassObjects();
+    (void)CoResumeClassObjects();  // no fallback if it fails: only the notifications' clicks are at stake
 }
 
 std::string TakePendingToast() {

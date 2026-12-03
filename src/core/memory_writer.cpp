@@ -6,7 +6,8 @@
 #include <regex>
 #include <sstream>
 
-#include "core/grok_process.h"
+#include "core/cheap_ask.h"
+#include "core/claude_process.h"
 #include "core/store.h"
 
 namespace aic {
@@ -196,9 +197,9 @@ MemoryWrite WriteMemoryFromChat(const std::wstring& workspace, const std::string
         chat += *it + "\n\n";
     }
     const std::wstring folder = SharedMemoryFolder();
-    const GrokAsk shot = AskGrok(MemoryPrompt(folder, chat),
-                                 "You maintain an assistant's long-term memory notes. Answer with JSON only.", 300,
-                                 cancel, L"aicontrols-memory");
+    const CheapAsk shot = AskCheap(MemoryPrompt(folder, chat),
+                                   "You maintain an assistant's long-term memory notes. Answer with JSON only.", 300,
+                                   cancel, L"aicontrols-memory");
     if (!shot.ok) {
         result.error = shot.error.empty() ? "no answer" : shot.error;
         return result;

@@ -1208,7 +1208,8 @@ GrokAskJson ParseGrokAsk(std::string_view output) {
             if (depth == 0 && start != std::string_view::npos) {
                 const Json object = Json::parse(output.substr(start, i - start + 1), nullptr, false);
                 if (object.is_object() && (object.contains("text") || object.contains("stopReason") ||
-                                           object.contains("error") || object.contains("sessionId"))) {
+                                           object.contains("error") || object.contains("sessionId") ||
+                                           JsonStr(object, "type") == "error")) {
                     chosen = object;
                     any = true;
                 }
@@ -1222,6 +1223,39 @@ GrokAskJson ParseGrokAsk(std::string_view output) {
     }
     result.sessionId = JsonStr(chosen, "sessionId");
     result.cwd = JsonStr(chosen, "cwd");
+    if (JsonStr(chosen, "type") == "error") {
+        // grok 1.0.9x, 03.12.2026: {"type":"error","message":"Internal error: {\n \"message\": \"API error (status
+        // 402 Payment Required): Grok Build usage balance exhausted\",\n \"http_status\": 402\n}","cwd":...}
+        std::string message = JsonStr(chosen, "message");
+        const size_t open = message.find('{');
+        const size_t close = message.rfind('}');
+        if (open != std::string::npos && close != std::string::npos && close > open) {
+            const Json inner = Json::parse(message.substr(open, close - open + 1), nullptr, false);
+            if (inner.is_object()) {
+                const Json& code = JsonAt(inner, "http_status");
+                if (code.is_number_integer()) {
+                    result.status = code.get<int>();
+                }
+                if (std::string words = JsonStr(inner, "message"); !Blank(words)) {
+                    message = std::move(words);
+                }
+            }
+        }
+        if (result.status == 0) {  // "... (status 402 Payment Required) ..." with no JSON around it
+            if (const size_t at = message.find("status "); at != std::string::npos) {
+                int code = 0;
+                size_t i = at + 7;
+                for (; i < message.size() && i < at + 10 && message[i] >= '0' && message[i] <= '9'; ++i) {
+                    code = code * 10 + (message[i] - '0');
+                }
+                if (i == at + 10 && code >= 100) {
+                    result.status = code;
+                }
+            }
+        }
+        result.error = Blank(message) ? "error" : Snip(message);
+        return result;
+    }
     const std::string stop = JsonStr(chosen, "stopReason");
     const Json& text = JsonAt(chosen, "text");
     const std::string words = text.is_string() ? text.get<std::string>() : std::string();
@@ -1299,6 +1333,7 @@ GrokAsk AskGrok(const std::string& prompt, std::string_view systemPrompt, int ti
         result.text = parsed.text;
         return result;
     }
+    result.status = parsed.status;
     if (!parsed.error.empty() && parsed.error != "no answer") {
         result.error = parsed.error;
     } else {

@@ -3,7 +3,8 @@
 #include <algorithm>
 #include <vector>
 
-#include "core/grok_process.h"
+#include "core/cheap_ask.h"
+#include "core/claude_process.h"
 #include "core/store.h"
 
 namespace aic {
@@ -111,12 +112,13 @@ TitleWrite GenerateChatTitle(const std::wstring& workspace, const std::string& s
         "Пользователь: " + Cut(asked, kPromptChars) + "\n\n" +
         (answered.empty() ? std::string() : "Ассистент: " + Cut(answered, kReplyChars) + "\n");
 
-    const GrokAsk shot = AskGrok(prompt, "You name chats. Answer with the title only.", 90, cancel,
-                                 L"aicontrols-title");
+    const CheapAsk shot = AskCheap(prompt, "You name chats. Answer with the title only.", 90, cancel,
+                                   L"aicontrols-title");
     if (!shot.ok) {
         result.error = shot.error.empty() ? "no answer" : shot.error;
         return result;
     }
+    result.grokFail = shot.grokFail;
     result.title = CleanTitle(shot.text);
     result.ok = !result.title.empty();
     if (!result.ok) {

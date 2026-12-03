@@ -36,6 +36,7 @@ add_library(aic_core STATIC
   src/core/bridge.cpp
   src/core/browser.cpp
   src/core/chat_export.cpp
+  src/core/cheap_ask.cpp
   src/core/claude_install.cpp
   src/core/claude_process.cpp
   src/core/gdrive.cpp

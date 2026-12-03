@@ -12248,7 +12248,7 @@ void ChatWindow::SaveMemoryNow() {
     const std::wstring folder = SharedMemoryFolder();
     const std::string session = sessionId_;
     memoryThread_ = std::thread([hwnd, workspace, folder, session, token] {
-        // First Grok writes down what this chat taught (one call, no tools); then the folder goes up, also
+        // First a cheap model (Grok, else Claude's Haiku) writes down what this chat taught (one call, no tools); then the folder goes up, also
         // when that call could not (the plan's limit spent): what is there is saved anyway.
         MemoryWrite written;
         written.ok = true;
@@ -12537,6 +12537,9 @@ void ChatWindow::NameChat() {
         const TitleWrite named = GenerateChatTitle(workspace, session, &titleCancel_);
         if (named.ok && !titleCancel_) {
             SetGeneratedTitle(workspace, session, named.title);
+            if (!named.grokFail.empty()) {  // once per Grok failure: after a 402 it rests and Claude names alone
+                JournalWrite("названия", L"Grok не дал названия (" + ToWide(named.grokFail) + L"), его дал Claude");
+            }
         } else if (!named.ok && !titleCancel_ && named.error != "no message") {  // the chat keeps its first phrase
             JournalWrite("названия", L"Название чата не придумалось: " + ToWide(named.error));
         }
@@ -12551,7 +12554,7 @@ void ChatWindow::OnMemorySaved(const MemorySave& saved) {
     savingMemory_ = false;
     std::wstring wrote;
     if (!saved.written) {
-        wrote = L"Grok не записал (" + ToWide(saved.writeError.substr(0, 120)) + L"). ";
+        wrote = L"Заметки не записались (" + ToWide(saved.writeError).substr(0, 160) + L"). ";
     } else if (saved.created + saved.appended > 0) {
         wrote = std::format(L"Записано: новых заметок {}, дополнено {}. ", saved.created, saved.appended);
     } else {
