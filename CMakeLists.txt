@@ -43,6 +43,7 @@ add_library(aic_core STATIC
   src/core/github.cpp
   src/core/grok_process.cpp
   src/core/highlight.cpp
+  src/core/instructions.cpp
   src/core/journal.cpp
   src/core/loopback_server.cpp
   src/core/markdown.cpp
@@ -97,7 +98,7 @@ endif()
 
 # Tests of the core without the UI: `ctest --test-dir build/dev`.
 enable_testing()
-foreach(name tools markdown highlight vt_screen pty auth claude_install attachment app_update usage store model_router bridge grok_ask secret_label turn_loop)
+foreach(name tools markdown highlight vt_screen pty auth claude_install attachment app_update usage store model_router bridge grok_ask secret_label turn_loop instructions)
   add_executable(aic_${name}_test tests/${name}_test.cpp)
   target_link_libraries(aic_${name}_test PRIVATE aic_core)
   add_test(NAME ${name} COMMAND aic_${name}_test)

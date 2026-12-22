@@ -55,6 +55,7 @@
 #include "core/claude_process.h"
 #include "core/grok_process.h"
 #include "core/github.h"
+#include "core/instructions.h"
 #include "core/markdown.h"
 #include "core/memory_writer.h"
 #include "core/title_writer.h"
@@ -1800,6 +1801,8 @@ private:
     static std::wstring ProjectName(const std::wstring& folder);
     std::string ProjectPrompt() const;  // tells Claude which project the chat is about
     std::string MemoryPrompt() const;   // Grok: the shared memory, which Claude's CLI reads itself
+    std::string HeavyPrompt() const;    // Claude: the instruction files left out (heavy_), where they are
+    std::wstring HeavyNotice() const;   // the same for him, under his first message
 
     // Scrollbars: every list's thumb is taken and dragged (a press beside it brings it there), and the middle
     // button scrolls whichever list it went down on.
@@ -2405,6 +2408,10 @@ private:
     bool busy_ = false;
     bool stopAsked_ = false;  // Stop was pressed: the turn's bare "error_during_execution" is his doing, not a failure
     TurnLoop turnLoop_;       // the calls and summaries of the message that went last: a read loop is stopped
+    // Instruction files left out of this chat's claude.exe, too big to go with every request (HeavyInstructions).
+    std::vector<HeavyInstruction> heavy_;
+    // Summed up just now: the next request shows whether the summary made room (see the summary loop below).
+    bool afterSummary_ = false;
     bool stateEvents_ = false;  // the CLI reports its session state; else a result ends the turn
     std::string sessionId_;
     std::wstring title_;
@@ -10191,6 +10198,48 @@ std::string ChatWindow::ProjectPrompt() const {
            "read this project's note if the memory index has one.";
 }
 
+// A file over kInstructionLimit would go whole with every request (22.12.2026: a CLAUDE.md of 1.1 MB, every call
+// summed up again). Left out, it is still the project's rules: Claude is told where it is and reads what a task needs.
+std::string ChatWindow::HeavyPrompt() const {
+    if (heavy_.empty()) {
+        return {};
+    }
+    std::string text =
+        "\n\nInstruction files of this folder are left out of your context: each is too big to send with every "
+        "request (the chat is summed up at 150k tokens, and they would come back after each summary).";
+    for (const HeavyInstruction& file : heavy_) {
+        text += std::format("\n- {} ({} bytes, ~{}k tokens)", ToUtf8(file.path), file.bytes,
+                            EstimateTokens(file.bytes) / 1000);
+    }
+    return text + "\nThey hold this project's own rules. When a task may depend on them, search them and read the "
+                  "parts you need (read_file with offset and limit), never the whole file at once.";
+}
+
+std::wstring ChatWindow::HeavyNotice() const {
+    const auto name = [&](const HeavyInstruction& file) {
+        const std::wstring& path = file.path;
+        const bool inside = path.size() > workspace_.size() + 1 && path[workspace_.size()] == L'\\' &&
+                            _wcsnicmp(path.c_str(), workspace_.c_str(), workspace_.size()) == 0;
+        const double mb = static_cast<double>(file.bytes) / (1024.0 * 1024.0);
+        std::wstring size = mb >= 1.0 ? std::format(L"{:.1f} МБ", mb) : std::format(L"{} КБ", file.bytes / 1024);
+        std::ranges::replace(size, L'.', L',');
+        return std::format(L"{} ({}, ≈ {} тыс. токенов)", inside ? path.substr(workspace_.size() + 1) : path, size,
+                           EstimateTokens(file.bytes) / 1000);
+    };
+    if (heavy_.size() == 1) {
+        return L"Не загружаю " + name(heavy_.front()) +
+               L": он уходил бы целиком в каждый запрос, а чат сжимается уже на 150 тыс. Claude знает о файле и "
+               L"читает из него нужное частями.";
+    }
+    std::wstring list;
+    for (const HeavyInstruction& file : heavy_) {
+        list += (list.empty() ? L"" : L", ") + name(file);
+    }
+    return L"Не загружаю файлы инструкций — " + list +
+           L": они уходили бы целиком в каждый запрос, а чат сжимается уже на 150 тыс. Claude знает о них и читает "
+           L"нужное частями.";
+}
+
 // Claude's CLI loads the shared memory's index itself (autoMemoryDirectory); Grok gets it here, and the same
 // rules, so the two agents know one user (28.10.2026, his: do something about the memory).
 std::string ChatWindow::MemoryPrompt() const {
@@ -15205,9 +15254,23 @@ bool ChatWindow::StartClaude() {
     // One memory for all the projects: the CLI would keep one per folder, and a project's chats would start
     // knowing nothing.
     // Ultracode needs both: workflows on, and the mode that reaches for them on its own.
-    options.settings = Json{{"autoMemoryDirectory", ToUtf8(SharedMemoryFolder())},
-                            {"enableWorkflows", true},
-                            {"ultracode", settings_.ultracode}}.dump();
+    Json claudeSettings{{"autoMemoryDirectory", ToUtf8(SharedMemoryFolder())},
+                        {"enableWorkflows", true},
+                        {"ultracode", settings_.ultracode}};
+    // An instruction file too big to go with every request is left out, and Claude is told where it is.
+    heavy_ = grok ? std::vector<HeavyInstruction>{} : HeavyInstructions(workspace_, KnownFolderPath(FOLDERID_Profile));
+    if (!heavy_.empty()) {
+        Json excludes = Json::array();
+        for (const HeavyInstruction& file : heavy_) {
+            for (std::string& form : ExcludeForms(file.path)) {
+                excludes.push_back(std::move(form));
+            }
+        }
+        claudeSettings["claudeMdExcludes"] = std::move(excludes);
+        options.appendSystemPrompt += HeavyPrompt();
+    }
+    options.settings = claudeSettings.dump();
+    afterSummary_ = false;
     options.ultracode = settings_.ultracode;
     options.proxy = PickProxy();
     options.model = settings_.model == "auto" ? autoModel_ : settings_.model;
@@ -15678,6 +15741,14 @@ void ChatWindow::Submit() {
     turnLoop_.Reset();  // this message starts its own count; one that joins a live turn does too
     Add(Kind::User, std::move(shown));
     feed_.back().images = std::move(images);
+    if (!heavy_.empty() && !GrokRunning()) {  // once in the open chat: what is left out of it
+        std::wstring notice = HeavyNotice();
+        if (std::ranges::none_of(feed_, [&](const FeedItem& item) {
+                return item.kind == Kind::Notice && item.text == notice;
+            })) {
+            Add(Kind::Notice, std::move(notice));
+        }
+    }
     WarnLimits();
     attachments_.clear();
     SetWindowTextW(input_, L"");
@@ -15729,6 +15800,8 @@ void ChatWindow::OnClaude(const Json& message) {
                 Add(Kind::Notice, L"Ход остановлен: чат сжался снова, а " + AgentName() +
                                       L" после прошлого сжатия только повторял то, что уже делал. Напишите ещё раз.");
                 StopTurn();
+            } else {
+                afterSummary_ = !GrokRunning();
             }
         }
     } else if (type == "stream_event") {
@@ -15738,6 +15811,30 @@ void ChatWindow::OnClaude(const Json& message) {
         const int block = index.is_number_integer() ? index.get<int>() : -1;
         if (eventType == "message_start") {
             currentMessageId_ = JsonStr(JsonAt(event, "message"), "id");
+            // The summary loop: what was summed up comes straight back (22.12.2026: a CLAUDE.md of 310k tokens
+            // made every request 320k, the CLI summed up after each call and gave up only at the third, ~1.3M
+            // tokens later). A summary leaves the prompt, the summary and a few files, well under 100k: a first
+            // request after it that is bigger means the next call is summed up again, so the turn ends here.
+            // A helper's request (parent_tool_use_id) is its own context, not the chat's.
+            if (afterSummary_ && !JsonAt(message, "parent_tool_use_id").is_string()) {
+                afterSummary_ = false;
+                const Json& usage = JsonAt(JsonAt(event, "message"), "usage");
+                const auto tokens = [&](const char* key) {
+                    const Json& value = JsonAt(usage, key);
+                    return value.is_number_integer() ? value.get<long long>() : 0LL;
+                };
+                const long long context = tokens("input_tokens") + tokens("cache_creation_input_tokens") +
+                                          tokens("cache_read_input_tokens");
+                if (constexpr long long kRoomAfterSummary = 100'000; context >= kRoomAfterSummary && busy_) {
+                    Add(Kind::Notice,
+                        std::format(L"Ход остановлен: после сжатия чат всё равно занимает ≈ {} тыс. токенов, и "
+                                    L"каждый следующий вызов сжимал бы его снова — лимит уходил бы впустую. Что-то "
+                                    L"огромное приходит в каждый запрос: файл инструкций или вложение. Начните "
+                                    L"новый чат или уберите его.",
+                                    context / 1000));
+                    StopTurn();
+                }
+            }
         } else if (eventType == "content_block_start" && JsonStr(JsonAt(event, "content_block"), "type") == "text") {
             FeedItem item;
             item.kind = Kind::Assistant;
@@ -15853,6 +15950,21 @@ void ChatWindow::OnClaude(const Json& message) {
         const bool stopped = std::exchange(stopAsked_, false);
         const bool bareStop = stopped && JsonStr(message, "result").empty() &&
                               JsonStr(message, "subtype") == "error_during_execution";
+        const bool failedTurn =
+            !bareStop && ((isError.is_boolean() && isError.get<bool>()) || JsonStr(message, "subtype") != "success");
+        std::wstring failure;
+        if (failedTurn) {
+            std::string text = JsonStr(message, "result");
+            if (text.empty()) {
+                text = JsonStr(message, "subtype");
+            }
+            failure = LimitInMoscow(ToWide(text));
+        }
+        // The CLI says "You've hit your session limit" and "Autocompact is thrashing" twice: as a reply and as the
+        // turn's result. Asked before the turn's cost goes under that reply (22.12.2026: it stood between them, and
+        // the same paragraph was shown twice, white and red).
+        const bool said =
+            failedTurn && !feed_.empty() && feed_.back().kind == Kind::Assistant && feed_.back().text == failure;
         // What a turn cost, said where it is unexpected: one he stopped (the plan counts what was spent anyway,
         // 03.11.2026, his: "прервал запрос — лимит всё равно ушёл"), and a heavy one.
         const auto thousands = [](long long tokens) { return std::max(1LL, (tokens + 500) / 1000); };
@@ -15863,17 +15975,8 @@ void ChatWindow::OnClaude(const Json& message) {
             Add(Kind::Notice, std::format(L"Тяжёлый ход: ≈ {} тыс. токенов в лимит (+ {} тыс. из кэша)",
                                           thousands(turnFresh), thousands(turnCached)));
         }
-        if (!bareStop && ((isError.is_boolean() && isError.get<bool>()) || JsonStr(message, "subtype") != "success")) {
-            std::string text = JsonStr(message, "result");
-            if (text.empty()) {
-                text = JsonStr(message, "subtype");
-            }
-            // The CLI says "You've hit your session limit" twice: as a reply and as the turn's result.
-            const std::wstring wide = LimitInMoscow(ToWide(text));
-            const bool said = !feed_.empty() && feed_.back().kind == Kind::Assistant && feed_.back().text == wide;
-            if (!said) {
-                Add(Kind::Error, wide);
-            }
+        if (failedTurn && !said) {
+            Add(Kind::Error, std::move(failure));
         }
         if (!sessionId_.empty()) {
             const std::vector<SessionInfo> listed = ListSessions(workspace_);  // a chat in parts: its first part's title

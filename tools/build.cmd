@@ -8,7 +8,10 @@ set VSLANG=1033
 cd /d "%~dp0.."
 rem The configure output is only shown when it fails; the log is not left in %TEMP%.
 set "LOG=%TEMP%\aic-configure-%1.log"
-cmake --preset %1 >"%LOG%" 2>&1
+rem vcpkg: the presets name C:\vcpkg, as on GitHub's runners; this PC keeps it in A:\vcpkg (no C:\vcpkg since 05.12.2026).
+set "TOOLCHAIN="
+if not exist "C:\vcpkg\scripts\buildsystems\vcpkg.cmake" if exist "A:\vcpkg\scripts\buildsystems\vcpkg.cmake" set "TOOLCHAIN=-DCMAKE_TOOLCHAIN_FILE=A:/vcpkg/scripts/buildsystems/vcpkg.cmake"
+cmake --preset %1 %TOOLCHAIN% >"%LOG%" 2>&1
 if errorlevel 1 (
     type "%LOG%"
     del "%LOG%" 2>nul
