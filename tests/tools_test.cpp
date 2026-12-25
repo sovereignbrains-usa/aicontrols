@@ -221,7 +221,7 @@ int main() {
             if (id == "r1") {
                 Expect(body["result"]["protocolVersion"] == "2025-06-18", "initialize echoes the version");
             } else if (id == "r2") {
-                Expect(body["result"]["tools"].size() == 12, "tools/list has twelve tools");
+                Expect(body["result"]["tools"].size() == 13, "tools/list has thirteen tools");
             } else if (id == "r3") {
                 Expect(body["id"] == 2 && body["result"]["isError"] == false &&
                            Has(body["result"]["content"][0]["text"], "crlf.txt"),
@@ -325,6 +325,10 @@ int main() {
                "this project's chats ask nothing; another project asks");
         Expect(aic::ToolNeedsApproval("drive_search") && aic::ToolNeedsApproval("drive_read", {{"id", "x"}}),
                "reading the Drive asks first");
+        Expect(!aic::ToolNeedsApproval("remind", {{"text", "x"}}, kWork) && aic::ReadOnlyTool("remind") &&
+                   aic::SummarizeTool("remind", {{"text", "сброс"}, {"until", "2026-12-25 10:59"}}).detail ==
+                       L"сброс · до 2026-12-25 10:59",
+               "a reminder is set unasked, in a plan too");
         Expect(aic::GoogleDrive::Query({{"text", "it's"}, {"folder", "F1"}, {"q", "mimeType = 'x'"}}) ==
                    "trashed = false and fullText contains 'it\\'s' and 'F1' in parents and (mimeType = 'x')",
                "the Drive query escapes and joins");

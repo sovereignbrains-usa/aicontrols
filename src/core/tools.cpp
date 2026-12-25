@@ -8,6 +8,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstddef>
+#include <ctime>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -24,6 +25,7 @@
 #include "core/browser.h"
 #include "core/chat_export.h"
 #include "core/gdrive.h"
+#include "core/reminders.h"
 #include "core/store.h"
 
 namespace aic {
@@ -769,7 +771,8 @@ std::string GrokToolName(const std::string& fullName) {
 
 bool ReadOnlyTool(const std::string& name) {
     return name == "read_file" || name == "grep" || name == "list_directory" || name == "list_dir" ||
-           name == "list_chats" || name == "read_chat" || name == "drive_search" || name == "drive_read";
+           name == "list_chats" || name == "read_chat" || name == "drive_search" || name == "drive_read" ||
+           name == "remind";  // the client's own list: nothing of the project changes
 }
 
 bool ToolNeedsApproval(const std::string& name, const Json& input, std::wstring_view workspace) {
@@ -778,6 +781,9 @@ bool ToolNeedsApproval(const std::string& name, const Json& input, std::wstring_
     }
     if (name == "drive_search" || name == "drive_read") {
         return true;
+    }
+    if (name == "remind") {  // asked about, it would be missed: the panel of the limits shows and removes them
+        return false;
     }
     if (name == "list_chats" || name == "read_chat") {
         if (workspace.empty()) {
@@ -990,6 +996,19 @@ ToolSummary SummarizeHere(const std::string& name, const Json& input) {
     }
     if (name == "drive_read") {
         return {L"Прочитать с Google Диска", ToWide(StringArg(input, "id"))};
+    }
+    if (name == "remind") {
+        const std::string action = StringArg(input, "action");
+        if (action == "list") {
+            return {L"Напоминания", L"список"};
+        }
+        if (action == "remove") {
+            return {L"Убрать напоминание", ToWide(StringArg(input, "id"))};
+        }
+        const std::string until = StringArg(input, "until");
+        const std::string at = StringArg(input, "at");
+        return {L"Напоминание", ToWide(StringArg(input, "text")) + (until.empty() ? L"" : L" · до " + ToWide(until)) +
+                                    (at.empty() ? L"" : L" · в " + ToWide(at))};
     }
     if (name == "read_chat") {
         return {L"Прочитать чат", ToWide(StringArg(input, "id")) + (project.empty() ? L"" : L"\n" + project)};
@@ -1326,6 +1345,9 @@ std::string Tools::SystemPrompt() {
            "or button) or type into a field (selector, text, key Enter). Each action asks the user first. "
            "ask hands a question to another model through its free API (gemini, groq, ...) when that is cheaper than doing it yourself: "
            "a long text to sum up, a draft, a translation. Its answer is a guess: check it. "
+           "remind sets an alarm on this computer and asks nothing. When the user says to remind them, or shows (a screenshot, "
+           "a text) something of theirs that runs out, such as a bonus, a free reset of the limits or a trial, set it at once "
+           "with its deadline and say in one line when it rings. "
            "You may hand a self-contained task to one helper with spawn_subagent. The only type is aicontrols:hand. "
            "It has the same MCP tools, the web and Imagine, and no shell of its own; its calls ask the user the same "
            "way. It cannot message the user or spawn its own helper. Wait for it and use its result. "
@@ -1359,6 +1381,9 @@ std::string Tools::GrokSystemPrompt() {
            "text, picture it, click or type. Each action asks first. "
            "ask hands a question to another model through its free API when that is cheaper; its answer is a "
            "guess, check it. "
+           "remind (search_tool then use_tool) sets an alarm on this computer and asks nothing: when the user says to remind "
+           "them, or shows something of theirs that runs out (a bonus, a free reset, a trial), set it at once with its "
+           "deadline and say in one line when it rings. "
            "You may hand one self-contained task to a helper, type aicontrols:hand. It reaches files through "
            "search_tool then use_tool, has no shell, cannot spawn, and cannot message the user. Wait for it. "
            "Reply in the language the user writes in.";
@@ -1511,6 +1536,21 @@ Json Tools::Definitions() const {
                       {"offset", {{"type", "integer"}, {"minimum", 0}, {"description", "First byte to read"}}},
                       {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 60000}, {"description", "How many bytes"}}}},
                      Json::array({"id"}))}},
+        Json{{"name", "remind"},
+             {"description",
+              "An alarm on the user's computer, with a sound and a notification that stays until it is answered. With a "
+              "deadline (`until`) it rings a day, three hours and an hour before, and the evening before a morning's one; "
+              "`at` or `in_minutes` rings once at that time instead. Times are Moscow's unless they carry an offset: convert "
+              "what a screenshot shows (GMT+3 is Moscow). The answer says when it rings and what time it is now. It does not "
+              "ring while the computer is off. The same text again replaces the older one."},
+             {"inputSchema",
+              Schema({{"action", {{"type", "string"}, {"enum", {"add", "list", "remove"}}, {"description", "Default add"}}},
+                      {"text", {{"type", "string"}, {"description", "add: what to remind of, short, in the user's language"}}},
+                      {"until", {{"type", "string"}, {"description", "add: when it runs out, 2026-12-25 10:59"}}},
+                      {"at", {{"type", "string"}, {"description", "add: when to ring, 2026-12-25 10:59"}}},
+                      {"in_minutes", {{"type", "integer"}, {"minimum", 1}, {"description", "add: ring this many minutes from now"}}},
+                      {"id", {{"type", "string"}, {"description", "remove: the reminder's id, from list"}}}},
+                     Json::array())}},
     });
 }
 
@@ -1543,6 +1583,10 @@ ToolResult Tools::Execute(const std::string& name, const Json& input, const std:
             result = GoogleDrive(secrets_).Search(input, cancel);
         } else if (name == "drive_read") {
             result = GoogleDrive(secrets_).Read(input, cancel);
+        } else if (name == "remind") {
+            const RemindAnswer answer = Remind(input, static_cast<long long>(std::time(nullptr)));
+            result.text = answer.text;
+            result.isError = answer.isError;
         } else {
             return Error("Unknown tool: " + name);
         }

@@ -4,6 +4,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace aic {
 
@@ -27,6 +28,22 @@ void StopToasts();
 
 // Action Center. Does not take focus. The same chat and the same heading twice within a few seconds is one notice.
 void ShowToast(std::wstring_view heading, std::wstring_view body, std::string_view sessionId);
+
+// A reminder's ring: it stays on the screen till it is answered ("Готово" or "Позже"). Its clicks come through
+// kToastOpen as "remind:open:<id>", "remind:done:<id>" and "remind:later:<id>"; the last two leave the window alone.
+struct AlarmToast {
+    std::string id;
+    std::wstring title;
+    std::wstring body;
+    long long at = 0;  // Unix seconds
+};
+
+// Handed to Windows, which shows them on time with the client closed too. Replaces what was handed before.
+void ScheduleAlarms(const std::vector<AlarmToast>& alarms);
+void ShowAlarm(const AlarmToast& alarm);  // now
+
+// Windows has no sound for an alarm (his sound scheme is "none"): then the client makes it.
+bool AlarmSoundMuted();
 
 // Minimized, hidden, or another program is in front. A menu or dialog of this window still counts as looking.
 bool WindowIsAway(HWND window);

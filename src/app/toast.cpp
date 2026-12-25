@@ -158,6 +158,7 @@ void PostOpen(HWND hwnd, std::string session) {
 // A click before the chat list exists is stored. A later click is posted: SendMessage from here would deadlock,
 // the callback runs on the window's thread.
 void Deliver(std::string session) {
+    const bool quiet = session.starts_with("remind:done:") || session.starts_with("remind:later:");
     HWND hwnd = nullptr;
     bool post = false;
     {
@@ -169,7 +170,7 @@ void Deliver(std::string session) {
             post = true;
         }
     }
-    if (hwnd != nullptr) {
+    if (hwnd != nullptr && !quiet) {
         // The click is what Windows treats as a user action, so the raise is allowed from here and from nowhere later.
         if (IsIconic(hwnd)) {
             ShowWindow(hwnd, SW_RESTORE);
@@ -301,6 +302,73 @@ struct RecentNotice {
 
 RecentNotice g_recent;
 
+namespace xml = ABI::Windows::Data::Xml::Dom;
+namespace notices = ABI::Windows::UI::Notifications;
+
+constexpr wchar_t kAlarmGroup[] = L"remind";
+
+Microsoft::WRL::ComPtr<xml::IXmlDocument> LoadToast(const std::wstring& text) {
+    using Microsoft::WRL::Wrappers::HStringReference;
+    Microsoft::WRL::ComPtr<IInspectable> inspectable;
+    Microsoft::WRL::ComPtr<xml::IXmlDocument> document;
+    Microsoft::WRL::ComPtr<xml::IXmlDocumentIO> loader;
+    if (FAILED(RoActivateInstance(HStringReference(RuntimeClass_Windows_Data_Xml_Dom_XmlDocument).Get(),
+                                  &inspectable)) ||
+        FAILED(inspectable.As(&document)) || FAILED(document.As(&loader)) ||
+        FAILED(loader->LoadXml(HStringReference(text.c_str()).Get()))) {
+        return {};
+    }
+    return document;
+}
+
+Microsoft::WRL::ComPtr<notices::IToastNotifier> Notifier() {
+    using Microsoft::WRL::Wrappers::HStringReference;
+    Microsoft::WRL::ComPtr<notices::IToastNotificationManagerStatics> manager;
+    Microsoft::WRL::ComPtr<notices::IToastNotifier> notifier;
+    if (FAILED(RoGetActivationFactory(
+            HStringReference(RuntimeClass_Windows_UI_Notifications_ToastNotificationManager).Get(),
+            IID_PPV_ARGS(&manager))) ||
+        FAILED(manager->CreateToastNotifierWithId(HStringReference(kAppUserModelId).Get(), &notifier))) {
+        return {};
+    }
+    return notifier;
+}
+
+bool ShowNow(const std::wstring& text, const std::wstring& tag, const std::wstring& group) {
+    using Microsoft::WRL::Wrappers::HStringReference;
+    const auto document = LoadToast(text);
+    const auto notifier = Notifier();
+    Microsoft::WRL::ComPtr<notices::IToastNotificationFactory> factory;
+    Microsoft::WRL::ComPtr<notices::IToastNotification> toast;
+    if (!document || !notifier ||
+        FAILED(RoGetActivationFactory(HStringReference(RuntimeClass_Windows_UI_Notifications_ToastNotification).Get(),
+                                      IID_PPV_ARGS(&factory))) ||
+        FAILED(factory->CreateToastNotification(document.Get(), &toast))) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<notices::IToastNotification2> tagged;
+    if (SUCCEEDED(toast.As(&tagged))) {
+        tagged->put_Tag(HStringReference(tag.c_str()).Get());
+        tagged->put_Group(HStringReference(group.c_str()).Get());
+    }
+    return SUCCEEDED(notifier->Show(toast.Get()));
+}
+
+// "alarm" keeps it on the screen, but only with a button in it.
+std::wstring AlarmXml(const AlarmToast& alarm) {
+    const std::wstring id = EscapeXml(std::wstring(alarm.id.begin(), alarm.id.end()));
+    return L"<toast scenario=\"alarm\" launch=\"remind:open:" + id +
+           L"\" activationType=\"foreground\"><visual><binding template=\"ToastGeneric\"><text>" + EscapeXml(alarm.title) +
+           L"</text><text>" + EscapeXml(alarm.body) +
+           L"</text></binding></visual><audio src=\"ms-winsoundevent:Notification.Looping.Alarm\" loop=\"true\"/><actions>"
+           L"<action content=\"Готово\" activationType=\"background\" arguments=\"remind:done:" + id +
+           L"\"/><action content=\"Позже\" activationType=\"background\" arguments=\"remind:later:" + id +
+           L"\"/></actions></toast>";
+}
+
+constexpr long long kTicks = 10'000'000;               // of a FILETIME, in a second
+constexpr long long kUnixInFileTime = 11'644'473'600;  // seconds from 1601 to 1970
+
 IFACEMETHODIMP Activator::Activate(LPCWSTR /*appUserModelId*/, LPCWSTR invokedArgs,
                                    const NOTIFICATION_USER_INPUT_DATA* /*data*/, ULONG /*count*/) {
     Deliver(Ascii(invokedArgs != nullptr ? invokedArgs : L""));
@@ -357,52 +425,80 @@ void ShowToast(std::wstring_view heading, std::wstring_view body, std::string_vi
     if (session == g_recent.session && heading == g_recent.heading && now - g_recent.when < std::chrono::seconds(20)) {
         return;
     }
-    using Microsoft::WRL::ComPtr;
-    using Microsoft::WRL::Wrappers::HStringReference;
-    ComPtr<ABI::Windows::Data::Xml::Dom::IXmlDocument> document;
-    ComPtr<IInspectable> inspectable;
-    if (FAILED(RoActivateInstance(HStringReference(RuntimeClass_Windows_Data_Xml_Dom_XmlDocument).Get(),
-                                  &inspectable)) ||
-        FAILED(inspectable.As(&document))) {
-        return;
-    }
     // launch is a session id, ASCII. The two text nodes are the heading and the chat's name.
     const std::wstring launch(sessionId.begin(), sessionId.end());
     const std::wstring toastXml =
         L"<toast launch=\"" + EscapeXml(launch) +
         L"\" activationType=\"foreground\"><visual><binding template=\"ToastGeneric\"><text>" + EscapeXml(heading) +
         L"</text><text>" + EscapeXml(body) + L"</text></binding></visual></toast>";
-    ComPtr<ABI::Windows::Data::Xml::Dom::IXmlDocumentIO> loader;
-    if (FAILED(document.As(&loader)) || FAILED(loader->LoadXml(HStringReference(toastXml.c_str()).Get()))) {
+    if (ShowNow(toastXml, L"turn", GroupOf(sessionId))) {
+        g_recent = {std::wstring(heading), session, now};
+    }
+}
+
+void ShowAlarm(const AlarmToast& alarm) {
+    ShowNow(AlarmXml(alarm), std::wstring(alarm.id.begin(), alarm.id.end()), kAlarmGroup);
+}
+
+void ScheduleAlarms(const std::vector<AlarmToast>& alarms) {
+    using Microsoft::WRL::ComPtr;
+    using Microsoft::WRL::Wrappers::HString;
+    using Microsoft::WRL::Wrappers::HStringReference;
+    const auto notifier = Notifier();
+    if (!notifier) {
         return;
     }
-    ComPtr<ABI::Windows::UI::Notifications::IToastNotificationFactory> factory;
-    if (FAILED(RoGetActivationFactory(HStringReference(RuntimeClass_Windows_UI_Notifications_ToastNotification).Get(),
-                                      IID_PPV_ARGS(&factory)))) {
-        return;
+    FILETIME clock{};
+    GetSystemTimeAsFileTime(&clock);
+    const long long now = static_cast<long long>(ULARGE_INTEGER{{clock.dwLowDateTime, clock.dwHighDateTime}}.QuadPart);
+    // Those still ahead go; one whose time has just come is left, Windows may not have shown it yet.
+    ComPtr<__FIVectorView_1_Windows__CUI__CNotifications__CScheduledToastNotification> planned;
+    unsigned count = 0;
+    if (SUCCEEDED(notifier->GetScheduledToastNotifications(&planned)) && planned) {
+        planned->get_Size(&count);
     }
-    ComPtr<ABI::Windows::UI::Notifications::IToastNotification> toast;
-    if (FAILED(factory->CreateToastNotification(document.Get(), &toast))) {
-        return;
+    for (unsigned i = 0; i < count; ++i) {
+        ComPtr<notices::IScheduledToastNotification> toast;
+        ComPtr<notices::IScheduledToastNotification2> tagged;
+        HString group;
+        ABI::Windows::Foundation::DateTime at{};
+        if (SUCCEEDED(planned->GetAt(i, &toast)) && SUCCEEDED(toast.As(&tagged)) &&
+            SUCCEEDED(tagged->get_Group(group.GetAddressOf())) && SUCCEEDED(toast->get_DeliveryTime(&at)) &&
+            at.UniversalTime > now && std::wstring_view(group.GetRawBuffer(nullptr)) == kAlarmGroup) {
+            notifier->RemoveFromSchedule(toast.Get());
+        }
     }
-    ComPtr<ABI::Windows::UI::Notifications::IToastNotification2> tagged;
-    if (SUCCEEDED(toast.As(&tagged))) {
-        const std::wstring group = GroupOf(sessionId);
-        tagged->put_Tag(HStringReference(L"turn").Get());
-        tagged->put_Group(HStringReference(group.c_str()).Get());
-    }
-    ComPtr<ABI::Windows::UI::Notifications::IToastNotificationManagerStatics> manager;
+    ComPtr<notices::IScheduledToastNotificationFactory> factory;
     if (FAILED(RoGetActivationFactory(
-            HStringReference(RuntimeClass_Windows_UI_Notifications_ToastNotificationManager).Get(),
-            IID_PPV_ARGS(&manager)))) {
+            HStringReference(RuntimeClass_Windows_UI_Notifications_ScheduledToastNotification).Get(),
+            IID_PPV_ARGS(&factory)))) {
         return;
     }
-    ComPtr<ABI::Windows::UI::Notifications::IToastNotifier> notifier;
-    if (FAILED(manager->CreateToastNotifierWithId(HStringReference(kAppUserModelId).Get(), &notifier)) ||
-        FAILED(notifier->Show(toast.Get()))) {
-        return;
+    for (const AlarmToast& alarm : alarms) {
+        const ABI::Windows::Foundation::DateTime at{(alarm.at + kUnixInFileTime) * kTicks};
+        const auto document = LoadToast(AlarmXml(alarm));
+        ComPtr<notices::IScheduledToastNotification> toast;
+        if (at.UniversalTime <= now || !document ||
+            FAILED(factory->CreateScheduledToastNotification(document.Get(), at, &toast))) {
+            continue;
+        }
+        ComPtr<notices::IScheduledToastNotification2> tagged;
+        if (SUCCEEDED(toast.As(&tagged))) {
+            const std::wstring tag(alarm.id.begin(), alarm.id.end());
+            tagged->put_Tag(HStringReference(tag.c_str()).Get());
+            tagged->put_Group(HStringReference(kAlarmGroup).Get());
+        }
+        notifier->AddToSchedule(toast.Get());
     }
-    g_recent = {std::wstring(heading), session, now};
+}
+
+bool AlarmSoundMuted() {
+    wchar_t sound[MAX_PATH]{};
+    DWORD size = sizeof(sound);
+    const LSTATUS read = RegGetValueW(HKEY_CURRENT_USER,
+                                      L"AppEvents\\Schemes\\Apps\\.Default\\Notification.Looping.Alarm\\.Current", nullptr,
+                                      RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, nullptr, sound, &size);
+    return read != ERROR_SUCCESS || sound[0] == 0;
 }
 
 bool WindowIsAway(HWND window) {

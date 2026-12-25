@@ -2,7 +2,7 @@ English · [Русский](README.ru.md)
 
 # AIControls
 
-[![release 0.1.143](https://img.shields.io/badge/release-0.1.143-4c92ff)](https://github.com/sovereignbrains-usa/aicontrols/releases)
+[![release 0.1.144](https://img.shields.io/badge/release-0.1.144-4c92ff)](https://github.com/sovereignbrains-usa/aicontrols/releases)
 [![MIT](https://img.shields.io/github/license/sovereignbrains-usa/aicontrols)](LICENSE)
 [![build](https://github.com/sovereignbrains-usa/aicontrols/actions/workflows/build.yml/badge.svg)](https://github.com/sovereignbrains-usa/aicontrols/actions/workflows/build.yml)
 
@@ -13,7 +13,7 @@ C++23, Win32, Direct2D and DirectWrite. No Electron, one exe.
 > Not an official Anthropic or xAI product. “Claude” is a trademark of Anthropic.
 > The client starts the `claude.exe` and `grok.exe` you already installed and talks to them.
 
-Current build: **0.1.143**.
+Current build: **0.1.144**.
 
 ## What it does
 
@@ -31,7 +31,7 @@ Current build: **0.1.143**.
 
 **Tools.** The client’s own MCP server: `run_command` (PowerShell),
 `read_file`, `write_file`, `edit_file`, `list_directory`, `screenshot`, `browser`, `list_chats`, `read_chat`,
-`drive_search`, `drive_read`. A command or a file tool can take `on`: `user@host[:port]` runs the same action on that server over ssh
+`drive_search`, `drive_read`, `remind`. A command or a file tool can take `on`: `user@host[:port]` runs the same action on that server over ssh
 (a key, then the password from the secret `ssh user@host`). Local reads do not ask, except in «Спрашивать».
 A write, a command, a screenshot, the browser, and any `on` wait for «Разрешить» when the mode says so. «Без вопросов» does not ask.
 A card for a file that was written has «Открыть» and «В папке». The title stays «Готово».

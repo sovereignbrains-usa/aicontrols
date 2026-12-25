@@ -2,7 +2,7 @@
 
 # AIControls
 
-[![release 0.1.143](https://img.shields.io/badge/release-0.1.143-4c92ff)](https://github.com/sovereignbrains-usa/aicontrols/releases)
+[![release 0.1.144](https://img.shields.io/badge/release-0.1.144-4c92ff)](https://github.com/sovereignbrains-usa/aicontrols/releases)
 [![MIT](https://img.shields.io/github/license/sovereignbrains-usa/aicontrols)](LICENSE)
 [![build](https://github.com/sovereignbrains-usa/aicontrols/actions/workflows/build.yml/badge.svg)](https://github.com/sovereignbrains-usa/aicontrols/actions/workflows/build.yml)
 
@@ -13,7 +13,7 @@ C++23, Win32, Direct2D и DirectWrite. Без Electron, один exe.
 > Не официальный продукт Anthropic или xAI. «Claude» — товарный знак Anthropic.
 > Клиент запускает установленные у вас `claude.exe` и `grok.exe` и разговаривает с ними.
 
-Текущая сборка — **0.1.143**.
+Текущая сборка — **0.1.144**.
 
 ## Что умеет
 
@@ -31,7 +31,7 @@ C++23, Win32, Direct2D и DirectWrite. Без Electron, один exe.
 
 **Инструменты** — свой MCP-сервер внутри клиента: `run_command` (PowerShell),
 `read_file`, `write_file`, `edit_file`, `list_directory`, `screenshot`, `browser`, `list_chats`, `read_chat`,
-`drive_search`, `drive_read`. У команды и файловых есть `on`: `user@host[:port]` — то же действие на сервере через ssh
+`drive_search`, `drive_read`, `remind`. У команды и файловых есть `on`: `user@host[:port]` — то же действие на сервере через ssh
 (ключ, затем пароль из секрета `ssh user@host`). Чтение локально без вопроса, кроме режима «Спрашивать»;
 запись, команда, снимок, браузер и любой `on` ждут «Разрешить», если режим этого требует. «Без вопросов» не спрашивает.
 На карточке записанного файла внизу — «Открыть» и «В папке», статус «Готово» остаётся в заголовке.

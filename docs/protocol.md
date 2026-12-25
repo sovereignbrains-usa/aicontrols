@@ -56,6 +56,7 @@ claude.exe --output-format stream-json --verbose --input-format stream-json
 | `read_chat` | нет | один чат как Markdown, до 2000 строк или 60 КБ |
 | `drive_search` | нет | поиск по Google Drive, только чтение |
 | `drive_read` | нет | Docs, первый лист Sheets, Slides и текстовые файлы |
+| `remind` | нет | будильник: `until` (срок, звонит несколько раз до него), `at` или `in_minutes`; список в `reminders.json` |
 
 Колонка «подтверждение» — режим «Спрашивать». «Файлы без вопросов» пропускает локальные `write_file` и `edit_file`.
 «Без вопросов» не спрашивает. «План» не выполняет изменений. Auto пропускает безобидное и спрашивает опасное.

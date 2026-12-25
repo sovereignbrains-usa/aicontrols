@@ -51,6 +51,7 @@ add_library(aic_core STATIC
   src/core/model_router.cpp
   src/core/oauth.cpp
   src/core/pty.cpp
+  src/core/reminders.cpp
   src/core/secret_guard.cpp
   src/core/secrets.cpp
   src/core/store.cpp
@@ -98,7 +99,7 @@ endif()
 
 # Tests of the core without the UI: `ctest --test-dir build/dev`.
 enable_testing()
-foreach(name tools markdown highlight vt_screen pty auth claude_install attachment app_update usage store model_router bridge grok_ask secret_label turn_loop instructions)
+foreach(name tools markdown highlight vt_screen pty auth claude_install attachment app_update usage store model_router bridge grok_ask secret_label turn_loop instructions reminders)
   add_executable(aic_${name}_test tests/${name}_test.cpp)
   target_link_libraries(aic_${name}_test PRIVATE aic_core)
   add_test(NAME ${name} COMMAND aic_${name}_test)

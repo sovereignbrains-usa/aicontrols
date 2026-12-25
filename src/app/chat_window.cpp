@@ -2,6 +2,7 @@
 
 #include <windowsx.h>
 #include <commctrl.h>
+#include <mmsystem.h>
 #include <d2d1.h>
 #include <dwmapi.h>
 #include <dwrite.h>
@@ -62,6 +63,7 @@
 #include "core/journal.h"
 #include "core/model_router.h"
 #include "core/pty.h"
+#include "core/reminders.h"
 #include "core/secrets.h"
 #include "core/secret_guard.h"
 #include "core/store.h"
@@ -154,6 +156,7 @@ struct VoiceResult {
 };
 
 constexpr UINT kVideoFrames = WM_APP + 23;  // VideoFrames*: a video's frames, read off the window's thread
+constexpr UINT kReminders = WM_APP + 24;    // the reminders changed (a tool's thread, or here)
 
 struct VideoFrames {
     std::string draft;  // the chat whose input the video was dropped on
@@ -176,6 +179,10 @@ constexpr UINT_PTR kPreviewTimer = 3;  // the preview looks whether its file (or
 constexpr UINT kPreviewCheck = 700;    // ms
 constexpr UINT_PTR kUpdateTimer = 4;   // a newer AIControls may have been built
 constexpr UINT kUpdateCheck = 30'000;  // ms
+constexpr UINT_PTR kRemindTimer = 6;   // is a reminder due
+constexpr UINT kRemindCheck = 3'000;   // ms
+constexpr UINT_PTR kAlarmTimer = 21;   // the alarm's sound ends by itself
+constexpr UINT kAlarmTime = 25'000;    // ms
 constexpr UINT_PTR kVoiceTimer = 8;    // while recording: the seconds and the pulse move
 constexpr UINT_PTR kUsageTimer = 7;    // the plan's limits asked again
 constexpr UINT kUsageCheck = 60'000;   // ms
@@ -262,6 +269,9 @@ constexpr float kSecretsNote = 40.f;
 constexpr float kUsageRow = 58.f;
 constexpr float kUsageNote = 24.f;  // Grok's popup: a line under its one bar
 constexpr float kUsageSpend = 44.f;  // the chat's own spend: two lines
+constexpr float kRemindHead = 36.f;  // under the limits: a line and "Напоминания"
+constexpr float kRemindRow = 28.f;
+constexpr size_t kRemindShown = 4;
 // The input hugs its line, and the row centres it. An empty RichEdit asks for a 1 px line, so this is the line's
 // height as RichEdit lays this font out (19 px at 96 dpi): with 16, the text jumped 3 px up at the first letter.
 constexpr float kTextMin = 19.f;
@@ -717,6 +727,8 @@ enum class Target {
     EffortTrack,
     EffortReset,
     UltracodeToggle,  // "Ultracode" under the Effort track (Claude only)
+    ReminderRow,      // row: a reminder in the limits' panel
+    ReminderDrop,     // row: the same: its "×"
     ApprovalAllow,  // row: the feed item
     ApprovalDeny,   // row: the same
     CardPreview,    // row: a card that wrote a page: show it in the preview
@@ -1503,6 +1515,17 @@ private:
     bool UltracodeOffered() const;  // the Effort panel's Ultracode row: Claude, and an account that may run it
     std::wstring EffortChip() const;  // the chip under the input: "High", "High · Ultracode"
     void PaintUsage(const Geometry& g);
+    size_t RemindersShown() const { return std::min(reminders_.size(), kRemindShown); }
+    D2D1_RECT_F ReminderRect(const Geometry& g, size_t row) const;
+    static D2D1_RECT_F ReminderDropRect(const D2D1_RECT_F& row);
+
+    // Reminders: Windows shows their toasts, the window says them in the chat and makes the sound.
+    void OnReminders();  // the list changed
+    void RingReminders();
+    void OnReminderClick(const std::string& what);  // "remind:done:r1" from a toast
+    void StopAlarm();
+    std::vector<Reminder> reminders_;
+    bool alarm_ = false;  // the sound is on
 
     // Selecting text in the feed with the mouse, across messages.
     struct FeedPoint {
@@ -2577,7 +2600,14 @@ int ChatWindow::Run(int show) {
     CheckClaudeVersions();
     StartClaude();  // warm up: the first answer does not wait for the CLI to start
     AttachToastWindow(hwnd_);
-    if (const std::string opened = TakePendingToast(); !opened.empty()) {
+    OnRemindersChanged([window = hwnd_] { PostMessageW(window, kReminders, 0, 0); });
+    OnReminders();
+    std::string opened = TakePendingToast();
+    if (opened.starts_with("remind:")) {  // a reminder answered with the client closed: it opens as usual
+        OnReminderClick(std::exchange(opened, std::string()));
+    }
+    SetTimer(hwnd_, kRemindTimer, kRemindCheck, nullptr);
+    if (!opened.empty()) {
         OpenFromToast(opened);  // a toast click launched this process before the list existed
     } else if (!settings_.reopen.empty()) {  // back from an update: the chat it was in
         const std::string id = std::exchange(settings_.reopen, std::string());
@@ -3092,6 +3122,9 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
         OnVideoFrames(*payload);
         return 0;
     }
+    case kReminders:
+        OnReminders();
+        return 0;
     case kUsage: {
         const std::unique_ptr<PlanUsage> payload(reinterpret_cast<PlanUsage*>(lParam));
         OnPlanUsage(*payload);
@@ -3720,6 +3753,10 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
             Refresh();
         } else if (wParam == kPreviewTimer) {
             CheckPreview();
+        } else if (wParam == kRemindTimer) {
+            RingReminders();
+        } else if (wParam == kAlarmTimer) {
+            StopAlarm();
         } else if (wParam == kVoiceTimer) {
             Refresh();
         } else if (wParam == kConnectTimer) {
@@ -3840,10 +3877,16 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
     }
     case kToastOpen: {
         const std::unique_ptr<std::string> id(reinterpret_cast<std::string*>(lParam));
-        OpenFromToast(id ? *id : std::string{});
+        if (id && id->starts_with("remind:")) {
+            OnReminderClick(*id);
+        } else {
+            OpenFromToast(id ? *id : std::string{});
+        }
         return 0;
     }
     case WM_DESTROY:
+        OnRemindersChanged({});
+        StopAlarm();
         if (ownerExcluded_) {
             ExcludeFromCapture(hwnd_, false);
             ownerExcluded_ = false;
@@ -3926,6 +3969,7 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
 }
 
 void ChatWindow::OnClick(float x, float y) {
+    StopAlarm();
     const Hit hit = HitTest(x, y);
     bool keepFocus = false;  // the secrets view's, the search's and the terminal's own clicks keep focus where they put it
     if (hit.target != Target::SidebarSearch) {
@@ -3955,6 +3999,12 @@ void ChatWindow::OnClick(float x, float y) {
             pendingUltracode_ = !pendingUltracode_;
             Refresh();
             return;
+        case Target::ReminderDrop:
+            if (hit.row < reminders_.size()) {
+                RemoveReminder(std::string(reminders_[hit.row].id));
+            }
+            return;
+        case Target::ReminderRow:
         case Target::EffortTrack:
         case Target::InsidePopup:
             return;
@@ -4656,7 +4706,8 @@ Geometry ChatWindow::Layout() const {
     case Popup::Usage: {
         const float popupRight = ClampTo(g.usage.right + 4, 10.f + kUsageWidth, g.area - 10);
         const float height = (GrokRunning() ? 14 + 24 + kUsageRow + kUsageNote + 4 : 14 + 24 + 2 * kUsageRow + 4) +
-                             (spend_.turns > 0 ? kUsageSpend : 0.f);
+                             (spend_.turns > 0 ? kUsageSpend : 0.f) +
+                             (reminders_.empty() ? 0.f : kRemindHead + static_cast<float>(RemindersShown()) * kRemindRow + 8.f);
         // Above the box, like the other panels: the input's own window would hide whatever lay over it.
         g.popup = D2D1::RectF(popupRight - kUsageWidth, g.box.top - 6 - height, popupRight, g.box.top - 6);
         break;
@@ -4704,6 +4755,11 @@ Hit ChatWindow::HitTest(float x, float y) const {
         break;
     case Popup::Usage:
         if (Inside(g.popup, x, y)) {
+            for (size_t i = 0; i < RemindersShown(); ++i) {
+                if (const D2D1_RECT_F row = ReminderRect(g, i); Inside(row, x, y)) {
+                    return {Inside(ReminderDropRect(row), x, y) ? Target::ReminderDrop : Target::ReminderRow, i};
+                }
+            }
             return {Target::InsidePopup};
         }
         break;
@@ -6657,6 +6713,102 @@ void ChatWindow::PaintUsage(const Geometry& g) {
              D2D1::RectF(left, note, right, note + 22), kSecondary);
         Text(std::format(L"{} тыс. из кэша · {} ход.", spend_.cached / 1000, spend_.turns), ui_.get(),
              D2D1::RectF(left, note + 20, right, note + 42), kSecondary);
+    }
+    if (reminders_.empty()) {
+        return;
+    }
+    const float head = ReminderRect(g, 0).top - kRemindHead;
+    Solid(D2D1::RectF(left, head, right, head + Pixel()), kLine);
+    Text(reminders_.size() > kRemindShown ? std::format(L"Напоминания · ближайшие {} из {}", kRemindShown, reminders_.size())
+                                          : std::wstring(L"Напоминания"),
+         ui_.get(), D2D1::RectF(left, head + 10, right, head + 32), kSecondary);
+    const long long now = static_cast<long long>(std::time(nullptr));
+    for (size_t i = 0; i < RemindersShown(); ++i) {
+        const Reminder& reminder = reminders_[i];
+        const D2D1_RECT_F row = ReminderRect(g, i);
+        const D2D1_RECT_F drop = ReminderDropRect(row);
+        const std::wstring time = ReminderTime(
+            reminder.until > 0 ? reminder.until : reminder.rings.empty() ? reminder.rang : reminder.rings.front(), now);
+        const float timeLeft = drop.left - 6 - TextWidth(time, uiRight_.get()) - 2;
+        Text(ToWide(reminder.text), ui_.get(), D2D1::RectF(left, row.top + 3, timeLeft - 10, row.bottom - 3), kPrimary);
+        Text(time, uiRight_.get(), D2D1::RectF(timeLeft, row.top + 3, drop.left - 6, row.bottom - 3), kSecondary);
+        const bool on = hover_.target == Target::ReminderDrop && hover_.row == i;
+        if (on) {
+            Fill(drop, 6.f, kLine);
+        }
+        const D2D1_POINT_2F c{(drop.left + drop.right) / 2, (drop.top + drop.bottom) / 2};
+        Line({c.x - 4.f, c.y - 4.f}, {c.x + 4.f, c.y + 4.f}, on ? kPrimary : kSecondary, 1.4f);
+        Line({c.x - 4.f, c.y + 4.f}, {c.x + 4.f, c.y - 4.f}, on ? kPrimary : kSecondary, 1.4f);
+    }
+}
+
+// The rows stand on the panel's bottom: what is above them (Grok's note, the chat's spend) comes and goes.
+D2D1_RECT_F ChatWindow::ReminderRect(const Geometry& g, size_t row) const {
+    const float top = g.popup.bottom - 8.f - static_cast<float>(RemindersShown() - row) * kRemindRow;
+    return D2D1::RectF(g.popup.left + 8, top, g.popup.right - 8, top + kRemindRow);
+}
+
+D2D1_RECT_F ChatWindow::ReminderDropRect(const D2D1_RECT_F& row) {
+    return D2D1::RectF(row.right - 28, row.top + 2, row.right - 4, row.bottom - 2);
+}
+
+void ChatWindow::OnReminders() {
+    reminders_ = Reminders();
+    if (!gallery_) {
+        std::vector<AlarmToast> alarms;
+        for (const Reminder& reminder : reminders_) {
+            for (const long long at : reminder.rings) {
+                alarms.push_back({reminder.id, ToWide(reminder.text), ReminderLine(reminder, at), at});
+            }
+        }
+        ScheduleAlarms(alarms);
+    }
+    Refresh();
+}
+
+void ChatWindow::RingReminders() {
+    const long long now = static_cast<long long>(std::time(nullptr));
+    bool ring = false;
+    for (const Ringing& due : TakeRinging(now)) {
+        const std::wstring text = ToWide(due.reminder.text);
+        if (due.reminder.until > 0 && due.reminder.until <= now) {  // the computer was off or the client closed
+            Add(Kind::Notice, L"Срок вышел: " + text + L" · " + ReminderLine(due.reminder, now));
+            continue;
+        }
+        Add(Kind::Notice, L"Напоминание: " + text + L" · " + ReminderLine(due.reminder, due.reminder.until > 0 ? now : due.at));
+        if (now - due.at > 60) {  // Windows may have had no chance to show it: the computer was off
+            ShowAlarm({due.reminder.id, text, ReminderLine(due.reminder, due.reminder.until > 0 ? now : due.at), now});
+        }
+        ring = true;
+    }
+    if (!ring) {
+        return;
+    }
+    FLASHWINFO info{sizeof(info), hwnd_, FLASHW_TRAY | FLASHW_TIMERNOFG, 0, 0};
+    FlashWindowEx(&info);
+    if (wchar_t windows[MAX_PATH]{}; AlarmSoundMuted() && GetWindowsDirectoryW(windows, MAX_PATH) > 0) {
+        const std::wstring sound = std::wstring(windows) + L"\\Media\\Alarm01.wav";
+        alarm_ = PlaySoundW(sound.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_LOOP | SND_NODEFAULT) != FALSE;
+        if (alarm_) {
+            SetTimer(hwnd_, kAlarmTimer, kAlarmTime, nullptr);
+        }
+    }
+}
+
+void ChatWindow::StopAlarm() {
+    if (std::exchange(alarm_, false)) {
+        PlaySoundW(nullptr, nullptr, 0);
+        KillTimer(hwnd_, kAlarmTimer);
+    }
+}
+
+void ChatWindow::OnReminderClick(const std::string& what) {
+    StopAlarm();
+    const std::string id = what.substr(what.rfind(':') + 1);
+    if (what.starts_with("remind:done:")) {
+        RemoveReminder(id);
+    } else if (what.starts_with("remind:later:")) {
+        PostponeReminder(id, static_cast<long long>(std::time(nullptr)));
     }
 }
 
@@ -13090,7 +13242,9 @@ std::wstring ChatWindow::TooltipText() {
     case Target::EffortChip:
         return L"Усилие: насколько глубоко " + AgentName() + L" думает";
     case Target::UsageChip:
-        return L"Лимиты использования";
+        return L"Лимиты использования и напоминания";
+    case Target::ReminderDrop:
+        return L"Удалить напоминание";
     case Target::Secrets:
         return L"Секреты";
     case Target::Journal:
@@ -13435,6 +13589,8 @@ D2D1_RECT_F ChatWindow::TipAnchor(const Geometry& g) const {
         break;
     case Target::SearchClear:
         return SearchClearRect(g);
+    case Target::ReminderDrop:
+        return ReminderDropRect(ReminderRect(g, row));
     case Target::AddProject:
         return g.addProject;
     case Target::NewChat:
@@ -16490,6 +16646,11 @@ void ChatWindow::FillGallery() {
         week_ = Limit{18, now + 3 * 86400};
         grokWeek_ = Limit{39, 1793579333};
         grokTier_ = "SuperGrok";
+        SetRemindersFolder((std::filesystem::temp_directory_path() / L"aicontrols-gallery-journal" / L"reminders").wstring());
+        AddReminder({"", "Бесплатный сброс лимитов Claude", now + 26 * 3600, {now + 23 * 3600}, 0});
+        AddReminder({"", "Чай", 0, {now + 20 * 60}, 0});
+        AddReminder({"", "Лимиты Claude ×2 до конца праздников, длинный текст в строку не влезет", now + 10 * 86400, {now + 9 * 86400}, 0});
+        OnReminders();
     }
     Add(Kind::User, L"Короткое сообщение");
     Add(Kind::User, L"Длинное сообщение пользователя с кириллицей, English words, 😀 эмодзи и ссылкой "
