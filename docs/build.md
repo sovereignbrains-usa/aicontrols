@@ -1,7 +1,8 @@
 # Сборка
 
 Visual Studio 2022 Build Tools (MSVC, C++23), CMake 3.28+, Ninja и [vcpkg](https://vcpkg.io) в `C:\vcpkg`
-(путь задан в `CMakePresets.json`). Зависимости — `wil`, `nlohmann-json`, `webview2` — vcpkg ставит сам.
+(путь задан в `CMakePresets.json`). Зависимости — `wil`, `nlohmann-json`, `webview2` — vcpkg ставит сам. Их версии
+закреплены в `vcpkg.json` (`builtin-baseline` — коммит vcpkg), поэтому копия vcpkg должна быть полной и не старше него.
 
 ```bat
 tools\build.cmd dev        :: build\dev\aicontrols.exe (Debug)
