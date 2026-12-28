@@ -1009,6 +1009,16 @@ std::pair<int, int> GrokVersion(std::string_view value) {
     return version;
 }
 
+std::pair<int, int> NewestGrok(const Json& models) {
+    std::pair<int, int> newest{-1, -1};
+    for (const Json& model : models) {
+        if (const std::string value = JsonStr(model, "value"); value.starts_with("grok-")) {
+            newest = std::max(newest, GrokVersion(value));
+        }
+    }
+    return newest;
+}
+
 // Dark native menus: uxtheme's SetPreferredAppMode(ForceDark), as in Sovereign.
 void UseDarkMenus() {
     HMODULE uxtheme = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -15111,12 +15121,7 @@ void ChatWindow::IndexModels() {
     mainModels_.clear();
     defaultResolved_.clear();
     autoIndex_ = grokBase_ = grokFast_ = std::string::npos;
-    std::pair<int, int> newestGrok{-1, -1};
-    for (const Json& model : models_) {
-        if (const std::string value = JsonStr(model, "value"); value.starts_with("grok-")) {
-            newestGrok = std::max(newestGrok, GrokVersion(value));
-        }
-    }
+    const std::pair<int, int> newestGrok = NewestGrok(models_);
     for (size_t i = 0; i < models_.size(); ++i) {
         const std::string value = JsonStr(models_[i], "value");
         if (value == "default") {
@@ -16190,8 +16195,14 @@ void ChatWindow::OnClaude(const Json& message) {
         if (JsonStr(response, "request_id") == "aic_init") {
             const Json& answer = JsonAt(response, "response");
             if (JsonAt(answer, "models").is_array() && GrokRunning()) {
-                grokModels_ = JsonAt(answer, "models");
-                MergeModels();
+                // With its sign-in run out grok.exe starts on its built-in list, a generation behind. Taken as it
+                // was, the menu offered Grok 4.6 alone and the chosen 4.7 had no efforts (28.12.2026, his). The real
+                // list follows as aic_models.
+                const Json& models = JsonAt(answer, "models");
+                if (NewestGrok(models) >= NewestGrok(grokModels_)) {
+                    grokModels_ = models;
+                    MergeModels();
+                }
             } else if (JsonAt(answer, "models").is_array()) {
                 Json models = JsonAt(answer, "models");
                 // "Auto" after the aliases (their keys 1–4 stay): the client picks Haiku, Sonnet or Opus per task.
@@ -16240,6 +16251,9 @@ void ChatWindow::OnClaude(const Json& message) {
         } else {
             runner_->agent->RespondError(id, "Not supported in this build yet.");
         }
+    } else if (type == "aic_models") {  // Grok's list, read from xAI after the start
+        grokModels_ = JsonAt(message, "models");
+        MergeModels();
     } else if (type == "aic_raw") {
         Add(Kind::Notice, ToWide(JsonStr(message, "text")));
     } else if (type == "aic_tool") {  // Grok searched the web: nobody was asked, a line says what it looked for

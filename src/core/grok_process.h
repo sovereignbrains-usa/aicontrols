@@ -144,6 +144,14 @@ private:
     std::map<std::string, McpWait> mcp_;
 };
 
+// grok.exe's model state (initialize's _meta.modelState, the params of _x.ai/models/update) in the shape the window
+// reads Claude's models: value, displayName, description, supportedEffortLevels.
+Json GrokModelList(const Json& modelState);
+
+// What a failed turn says. xAI's "at capacity" 429 reads as a limit of the account and is not one; any other text
+// stays as it is.
+std::string GrokTurnFailure(std::string text);
+
 // %USERPROFILE%\.grok\bin\grok.exe (the installer's place), else PATH; empty if none.
 std::wstring FindGrokExe();
 

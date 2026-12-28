@@ -122,5 +122,21 @@ int main() {
         const aic::ClaudeAskJson parsed = aic::ParseClaudeAsk("not logged in");
         Expect(!parsed.ok && parsed.error == "no answer", "no object from claude is no answer");
     }
+    {
+        // _x.ai/models/update as grok 1.0.116 sends it, cut to one model and two efforts.
+        const aic::Json models = aic::GrokModelList(aic::Json::parse(
+            R"({"currentModelId":"grok-4.7","availableModels":[{"modelId":"grok-4.7","name":"Grok 4.7","description":"d","_meta":{"reasoningEfforts":[{"id":"xhigh","value":"xhigh"},{"id":"low","value":"low"}]}}]})"));
+        Expect(models == aic::Json::parse(
+                             R"([{"value":"grok-4.7","displayName":"Grok 4.7","description":"d","supportedEffortLevels":["xhigh","low"]}])"),
+               "grok's models in the window's shape");
+        Expect(aic::GrokModelList(aic::Json::object()).empty(), "no list is an empty one");
+    }
+    {
+        const std::string busy = aic::GrokTurnFailure(
+            "Rate limited: API error (status 429 Too Many Requests): resource-exhausted: The model is currently at capacity due to high demand.");
+        Expect(busy.starts_with("Серверы Grok перегружены (429)"), "xAI at capacity reads in Russian");
+        const std::string other = "Grok: API error (status 429 Too Many Requests): slow down";
+        Expect(aic::GrokTurnFailure(other) == other, "another failure keeps its words");
+    }
     return failures == 0 ? 0 : 1;
 }

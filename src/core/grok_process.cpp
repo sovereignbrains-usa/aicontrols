@@ -234,6 +234,28 @@ long long Number(const Json& object, const char* key) {
 
 }  // namespace
 
+Json GrokModelList(const Json& modelState) {
+    Json models = Json::array();
+    for (const Json& model : JsonAt(modelState, "availableModels")) {
+        Json efforts = Json::array();
+        for (const Json& effort : JsonAt(JsonAt(model, "_meta"), "reasoningEfforts")) {
+            efforts.push_back(JsonStr(effort, "value"));
+        }
+        models.push_back(Json{{"value", JsonStr(model, "modelId")},
+                              {"displayName", JsonStr(model, "name")},
+                              {"description", JsonStr(model, "description")},
+                              {"supportedEffortLevels", std::move(efforts)}});
+    }
+    return models;
+}
+
+std::string GrokTurnFailure(std::string text) {
+    if (text.find("status 429") != std::string::npos && text.find("at capacity") != std::string::npos) {
+        return "Серверы Grok перегружены (429). Это не ваш лимит: повторите через пару минут или выберите другую модель.";
+    }
+    return text;
+}
+
 GrokProcess::~GrokProcess() {
     Stop();
 }
@@ -648,6 +670,12 @@ void GrokProcess::OnNotification(const std::string& method, const Json& params) 
         }
     } else if (method == "_x.ai/mcp_initialized") {
         MarkReady();
+    } else if (method == "_x.ai/models/update") {
+        // Started with its sign-in run out, grok.exe answers initialize with the list built into it (grok-4.6 and
+        // grok-4.5) and has the real one a second or two later: it comes here (28.12.2026, grok 1.0.116).
+        if (Json models = GrokModelList(params); !models.empty()) {
+            Emit(Json{{"type", "aic_models"}, {"models", std::move(models)}});
+        }
     }
 }
 
@@ -803,19 +831,7 @@ void GrokProcess::OnUpdate(const Json& update) {
 // ---- the handshake and the turns ----
 
 void GrokProcess::OpenSession(const Json& initResult) {
-    // The models, in the shape the window reads Claude's.
-    Json models = Json::array();
-    for (const Json& model : JsonAt(JsonAt(JsonAt(initResult, "_meta"), "modelState"), "availableModels")) {
-        Json efforts = Json::array();
-        for (const Json& effort : JsonAt(JsonAt(model, "_meta"), "reasoningEfforts")) {
-            efforts.push_back(JsonStr(effort, "value"));
-        }
-        const std::string description = JsonStr(model, "description");
-        models.push_back(Json{{"value", JsonStr(model, "modelId")},
-                              {"displayName", JsonStr(model, "name")},
-                              {"description", description},
-                              {"supportedEffortLevels", std::move(efforts)}});
-    }
+    Json models = GrokModelList(JsonAt(JsonAt(initResult, "_meta"), "modelState"));
     Emit(Json{{"type", "control_response"},
               {"response",
                {{"subtype", "success"},
@@ -933,7 +949,7 @@ void GrokProcess::FinishTurn(const Json& result, const Json& error) {
     if (!error.is_null()) {
         out["subtype"] = "error_during_execution";
         out["is_error"] = true;
-        out["result"] = apiError.empty() ? ErrorText(error) : "Grok: " + apiError;
+        out["result"] = GrokTurnFailure(apiError.empty() ? ErrorText(error) : "Grok: " + apiError);
     } else {
         // The last request of the turn is the chat's size now ("Auto" and the context ring read it).
         const Json& meta = JsonAt(result, "_meta");
