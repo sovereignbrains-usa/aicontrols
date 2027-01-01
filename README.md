@@ -67,7 +67,7 @@ and cut out of the output. The sidebar groups them: servers, SSH keys, subscript
 - Windows 10 1809 or later, or Windows 11 (x64).
 - [Claude Code](https://docs.claude.com/en/docs/claude-code/setup): `claude.exe` in `%USERPROFILE%\.local\bin` or on `PATH`, and/or
   Grok Build: `grok.exe` in `%USERPROFILE%\.grok\bin` or on `PATH`.
-- For GitHub repositories, `git` on `PATH` and a token in the secret `GITHUB`.
+- For GitHub repositories, Git for Windows (found off `PATH` too, where its installer put it) and a token in the secret `GITHUB`.
 - For the browser tab, the WebView2 runtime (Windows 11 already has it).
 
 Installers are on the [releases](https://github.com/sovereignbrains-usa/aicontrols/releases) page. Building from source is in [docs/build.md](docs/build.md).

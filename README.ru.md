@@ -67,7 +67,7 @@ C++23, Win32, Direct2D и DirectWrite. Без Electron, один exe.
 - Windows 10 1809+ или Windows 11 (x64).
 - [Claude Code](https://docs.claude.com/en/docs/claude-code/setup) — `claude.exe` в `%USERPROFILE%\.local\bin` или в `PATH` — и/или
   Grok Build — `grok.exe` в `%USERPROFILE%\.grok\bin` или в `PATH`.
-- Для репозиториев GitHub — `git` в `PATH` и токен в секрете `GITHUB`.
+- Для репозиториев GitHub — Git для Windows (если его нет в `PATH`, клиент найдёт его там, куда он установлен) и токен в секрете `GITHUB`.
 - Для вкладки браузера — среда WebView2 (на Windows 11 она уже есть).
 
 Готовые установщики — на странице [releases](https://github.com/sovereignbrains-usa/aicontrols/releases). Сборка из исходников — в [docs/build.md](docs/build.md).

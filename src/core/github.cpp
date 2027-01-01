@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <format>
@@ -20,6 +21,14 @@ namespace {
 // that touches .github/workflows needs it).
 constexpr std::string_view kGithubScope = "repo workflow";
 constexpr auto kGithubWait = std::chrono::minutes(3);
+
+// What the chat says when git could not even be asked: without it the error has no reason at all.
+std::string NoGit() {
+    return ToUtf8(L"Git не найден: он не установлен или его нет в PATH. Скачать: https://git-scm.com/downloads/win\n");
+}
+std::string GitNotStarted(const std::wstring& git) {
+    return ToUtf8(L"Git не запустился: " + git + L"\n");
+}
 
 // One GET to api.github.com; the body on HTTP 200, else empty with `error` set and `status` (0: no answer).
 std::string GithubGet(const std::wstring& path, const std::string& token, std::string& error, int* status = nullptr) {
@@ -177,6 +186,46 @@ std::vector<std::pair<std::wstring, std::wstring>> GithubGitEnvironment(const st
     };
 }
 
+std::vector<std::wstring> GitInstallFolders() {
+    std::vector<std::wstring> folders;
+    for (const HKEY root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
+        std::array<wchar_t, 2048> path{};
+        DWORD size = sizeof(path);
+        if (RegGetValueW(root, L"SOFTWARE\\GitForWindows", L"InstallPath", RRF_RT_REG_SZ, nullptr, path.data(), &size) ==
+                ERROR_SUCCESS &&
+            path[0] != L'\0') {
+            folders.emplace_back(path.data());
+        }
+    }
+    constexpr std::array<std::pair<const wchar_t*, const wchar_t*>, 3> usual{{
+        {L"ProgramFiles", L"Git"}, {L"LOCALAPPDATA", L"Programs\\Git"}, {L"USERPROFILE", L"scoop\\apps\\git\\current"}}};
+    for (const auto& [variable, below] : usual) {
+        std::array<wchar_t, 2048> base{};
+        const DWORD length = GetEnvironmentVariableW(variable, base.data(), static_cast<DWORD>(base.size()));
+        if (length > 0 && length < base.size()) {
+            folders.push_back((std::filesystem::path(base.data()) / below).wstring());
+        }
+    }
+    return folders;
+}
+
+std::wstring FindGit(const std::vector<std::wstring>& installs) {
+    std::array<wchar_t, 2048> buffer{};
+    const DWORD length =
+        SearchPathW(nullptr, L"git.exe", nullptr, static_cast<DWORD>(buffer.size()), buffer.data(), nullptr);
+    if (length > 0 && length < buffer.size()) {
+        return std::wstring(buffer.data(), length);
+    }
+    for (const std::wstring& install : installs) {
+        const std::filesystem::path candidate = std::filesystem::path(install) / L"cmd" / L"git.exe";
+        std::error_code error;
+        if (std::filesystem::is_regular_file(candidate, error)) {
+            return candidate.wstring();
+        }
+    }
+    return {};
+}
+
 MemorySave SaveMemory(const std::wstring& folder, const std::string& token) {
     MemorySave result;
     std::error_code error;
@@ -185,10 +234,15 @@ MemorySave SaveMemory(const std::wstring& folder, const std::string& token) {
         return result;
     }
     const auto environment = GithubGitEnvironment(token);
-    const std::wstring git = L"git -C \"" + folder + L"\" ";
+    const std::wstring exe = FindGit(GitInstallFolders());
+    if (exe.empty()) {
+        result.output = NoGit();
+        return result;
+    }
+    const std::wstring git = L"\"" + exe + L"\" -C \"" + folder + L"\" ";
     const auto run = [&](const std::wstring& args, int timeout) {
         CliResult step = RunCli(git + args, L"", timeout, nullptr, {}, environment);
-        result.output += step.output;
+        result.output += step.started ? step.output : GitNotStarted(exe);
         return step;
     };
     run(L"add -A", 60);
@@ -212,12 +266,17 @@ MemorySave SaveMemory(const std::wstring& folder, const std::string& token) {
 }
 bool CloneGithubRepo(const GithubRepo& repo, const std::wstring& folder, const std::string& token,
                      const std::atomic<bool>* cancel, std::string& output) {
+    const std::wstring git = FindGit(GitInstallFolders());
+    if (git.empty()) {
+        output = NoGit();
+        return false;
+    }
     std::error_code ignored;
     std::filesystem::create_directories(std::filesystem::path(folder).parent_path(), ignored);
     const auto environment = GithubGitEnvironment(token);
-    const CliResult run = RunCli(L"git clone \"" + ToWide(repo.cloneUrl) + L"\" \"" + folder + L"\"", L"", 900, cancel, {},
-                                 environment);
-    output = run.output;
+    const CliResult run = RunCli(L"\"" + git + L"\" clone \"" + ToWide(repo.cloneUrl) + L"\" \"" + folder + L"\"", L"", 900,
+                                 cancel, {}, environment);
+    output = run.started ? run.output : GitNotStarted(git);
     return run.started && !run.cancelled && !run.timedOut && run.exitCode == 0 &&
            std::filesystem::exists(std::filesystem::path(folder) / L".git", ignored);
 }

@@ -60,6 +60,12 @@ std::wstring RepoFolder(const GithubRepo& repo);
 // What git needs in its environment to reach github.com with the token: an Authorization header, never a prompt.
 std::vector<std::pair<std::wstring, std::wstring>> GithubGitEnvironment(const std::string& token);
 
+// Where Git for Windows may be when PATH does not have it: the folder its installer left in the registry, then the
+// usual ones. Read anew each time, so a Git installed while the client runs is found without a restart.
+std::vector<std::wstring> GitInstallFolders();
+// git.exe: the one on PATH, else the first of `installs` that has cmd\git.exe, else "".
+std::wstring FindGit(const std::vector<std::wstring>& installs);
+
 // Claude's memory folder is a clone of a private repository: everything in it committed and pushed (pulled
 // and pushed again when it changed elsewhere first). `nothing`: there was nothing new to save.
 struct MemorySave {
