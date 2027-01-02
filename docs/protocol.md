@@ -68,7 +68,8 @@ claude.exe --output-format stream-json --verbose --input-format stream-json
 ## Аккаунт
 
 `claude auth status` (JSON: `loggedIn`, `email`, `subscriptionType`), `claude auth login --claudeai`
-(CLI сам открывает браузер), `claude auth logout`. Учётные данные общие для всех запусков `claude`
+(страницу CLI открывает через `BROWSER` — это сам клиент, он показывает её во вкладке своего браузера),
+`claude auth logout`. Учётные данные общие для всех запусков `claude`
 на компьютере (`%USERPROFILE%\.claude`).
 
 ## История чатов

@@ -48,13 +48,17 @@ public:
     void SetTitleHook(std::function<void()> changed);
     // UI thread: what the page in `slot` is called (its title, else its address's host); empty while it has none.
     std::wstring PageTitle(int slot) const;
+    // UI thread: the address the page in `slot` is at; empty for a blank page and for one that is not up yet.
+    std::wstring PageAddress(int slot) const;
     // UI thread: the address field, so a person can type where to go. The tool does not call this.
     void FocusAddress();
     // UI thread: the page on show goes to `url` (or will, once it exists). For the client's own sign-in tab.
     void Navigate(const std::wstring& url);
-    // UI thread: the one local address a page may be sent to, while a sign-in waits for its answer: the client's
-    // own listener on 127.0.0.1 (`url` without a query). Everything else local stays refused. Empty: no exception.
-    void AllowReturn(const std::string& url);
+    // UI thread: the local addresses a page may be sent to while sign-ins wait for their answers: the listeners on this
+    // computer (the client's own, a CLI's), each without a query. Everything else local stays refused.
+    void AllowReturn(std::vector<std::string> urls);
+    // Whether this computer has the engine at all (WebView2 comes with Edge; a stripped Windows may lack it).
+    static bool Available();
     // UI thread: another page beside the tool's. 0 is the tool's page; the rest are the person's own tabs.
     // The number stays put after the page is closed, so a tab keeps pointing at it.
     int AddPage();
@@ -94,7 +98,7 @@ private:
     void LayoutPage();
     void NavigateBar();
     void Go(const std::wstring& url);  // the page on show goes there (or will, once it exists)
-    bool MayNavigateTo(const std::string& url) const;  // MayNavigate, and the sign-in's way back
+    bool MayNavigateTo(const std::string& url) const;  // MayNavigate, and the sign-ins' way back
     // The bookmarks row under the address, and the star at the address's right end.
     void LoadMarks();
     void LayoutBar();
@@ -106,7 +110,7 @@ private:
     void ToggleStar();
     void OpenMark(size_t index, bool newTab);
     void SaveMarks();
-    std::wstring ActiveSource() const;
+    std::wstring ActiveSource() const { return PageAddress(page_); }
     bool Marked(const std::wstring& source) const;
     void PaintBar(HDC dc, const RECT& client);
     void WatchIcon(ICoreWebView2* view);
@@ -123,7 +127,9 @@ private:
     int BarHeight() const;
     std::wstring AddressText() const;
     static std::wstring ResolveAddress(std::wstring text);
-    ICoreWebView2* ActiveView() const;
+    ICoreWebView2* ViewOf(int slot) const;
+    ICoreWebView2* ActiveView() const { return ViewOf(page_); }
+    std::wstring& Pending();  // the page on show's
     ICoreWebView2Controller* ActiveController() const;
     void WatchAddress(ICoreWebView2* view);
     void Arm(ICoreWebView2* view, ICoreWebView2Environment* opener);
@@ -186,11 +192,12 @@ private:
         wil::com_ptr<ICoreWebView2> view;
         bool opening = false;  // the controller is on its way: do not start a second one
         bool closed = false;   // the tab went away before the controller arrived
+        std::wstring pending;  // where it goes once it is up
     };
     std::vector<ExtraPage> extras_;
     int page_ = 0;             // which page the column is showing
-    std::wstring pending_;     // typed before that page existed
-    std::string signInReturn_;  // the sign-in's way back to the client (AllowReturn); empty when none waits
+    std::wstring pending_;     // the tool's page: typed before it existed
+    std::vector<std::string> signInReturns_;  // the sign-ins' ways back (AllowReturn); empty when none waits
     ULONG_PTR gdip_ = 0;
     bool creating_ = false;
 

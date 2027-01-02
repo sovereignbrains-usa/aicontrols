@@ -9,7 +9,7 @@
 namespace aic {
 
 // Google Drive for the agents (read only: the drive.readonly scope). The OAuth client is the user's own, in the
-// secrets GDRIVE_CLIENT_ID and GDRIVE_CLIENT_SECRET; the first call opens the browser for the consent and keeps
+// secrets GDRIVE_CLIENT_ID and GDRIVE_CLIENT_SECRET; the first call opens the consent page (see SignInOpener) and keeps
 // the refresh token in GDRIVE_REFRESH_TOKEN (the same DPAPI store, never shown to the model).
 class GoogleDrive {
 public:

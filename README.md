@@ -51,6 +51,8 @@ and cut out of the output. The sidebar groups them: servers, SSH keys, subscript
   Browser: WebView2, its own profile, not yours. Search is Startpage. It does not open local addresses.
   Under the address bar, bookmarks for the hosted chats (ChatGPT, Claude, Gemini, Grok, Qwen, DeepSeek, and others). A star in the field adds the page,
   right-click reorders or deletes, middle-click opens a new tab. The browser profile keeps the signed-in accounts.
+  The sign-ins to Claude, Grok, GitHub and Google Drive and the links of a chat open here too; right-click a link or a tab
+  for the system's browser.
 - The bug at the bottom of the sidebar is the failure journal: red lines from chats, browser and title errors, and crashes Windows recorded.
   A red dot means a failure is not reviewed yet. «Разобрать новые» puts only those, without repeats, into the message and marks them reviewed.
 - Scrollbars drag, and the middle button scrolls like a browser. The window draws its own title bar.

@@ -4,6 +4,7 @@
 #include <tlhelp32.h>
 
 #include <algorithm>
+#include <cwchar>
 #include <cwctype>
 #include <iterator>
 #include <memory>
@@ -130,6 +131,23 @@ int AskPass(const std::wstring& token, std::wstring prompt) {
     return 0;
 }
 
+// The CLI's BROWSER while `claude auth login` runs: hands the page to the window that started it, which shows it in the
+// client's own browser. `target` is "<window, hex>:<ticket>"; the window takes nothing without its ticket.
+int PassSignIn(const std::wstring& target, const std::wstring& url) {
+    wchar_t* end = nullptr;
+    const auto window = reinterpret_cast<HWND>(static_cast<ULONG_PTR>(std::wcstoull(target.c_str(), &end, 16)));
+    if (*end != L':' || !url.starts_with(L"https://")) {
+        return 1;
+    }
+    std::string text = aic::ToUtf8(end + 1) + "\n" + aic::ToUtf8(url);
+    COPYDATASTRUCT data{aic::kSignInCopy, static_cast<DWORD>(text.size()), text.data()};
+    DWORD_PTR taken = 0;
+    return SendMessageTimeoutW(window, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data), SMTO_ABORTIFHUNG, 5000, &taken) != 0 &&
+                   taken != 0
+               ? 0
+               : 1;
+}
+
 }  // namespace
 
 int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int show) {
@@ -141,6 +159,12 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR, _In
         length > 0 && length < askpass.size()) {
         askpass.resize(length);
         return AskPass(askpass, args && count >= 2 ? args.get()[1] : L"");
+    }
+    std::wstring signIn(512, L'\0');
+    if (const DWORD length = GetEnvironmentVariableW(L"AIC_SIGNIN", signIn.data(), static_cast<DWORD>(signIn.size()));
+        length > 0 && length < signIn.size()) {
+        signIn.resize(length);
+        return PassSignIn(signIn, args && count >= 2 ? args.get()[1] : L"");
     }
     if (args && count >= 2) {
         const std::wstring command = args.get()[1];

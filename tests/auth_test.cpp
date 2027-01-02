@@ -6,6 +6,7 @@
 
 #include "core/auth.h"
 #include "core/claude_process.h"
+#include "core/oauth.h"
 
 namespace {
 
@@ -44,6 +45,23 @@ int main() {
                "https://claude.ai/oauth?x=1&y=2",
            "login URL");
     Expect(aic::FindLoginUrl("no link here").empty(), "no URL");
+    Expect(aic::FindLoginUrl("Open this URL:\n  https://auth.x.ai/oauth2/auth").empty(), "a link cut by the end of a piece");
+
+    // Where a sign-in page sends the person back: only an address on this computer, and never one that just looks so.
+    const auto returnTo = [](const std::string& redirect) {
+        return aic::ReturnAddress("https://auth.x.ai/oauth2/authorize?client_id=1&redirect_uri=" + aic::UrlEncode(redirect) +
+                                  "&state=2");
+    };
+    Expect(returnTo("http://127.0.0.1:56121/callback") == "http://127.0.0.1:56121/callback", "the way back to 127.0.0.1",
+           returnTo("http://127.0.0.1:56121/callback"));
+    Expect(returnTo("http://localhost:8123/callback?x=1") == "http://localhost:8123/callback", "the way back has no query",
+           returnTo("http://localhost:8123/callback?x=1"));
+    for (const char* elsewhere :
+         {"https://platform.claude.com/oauth/code/callback", "http://example.com:80/callback", "http://localhost:80@example.com/",
+          "http://localhost.example.com:80/", "http://127.0.0.1/callback", "http://127.0.0.1:/callback", "file:///C:/x"}) {
+        Expect(returnTo(elsewhere).empty(), "no way back elsewhere", elsewhere);
+    }
+    Expect(aic::ReturnAddress("https://auth.x.ai/oauth2/authorize?client_id=1").empty(), "no redirect_uri, no way back");
 
     // Grok's auth.json.
     Expect(aic::GrokSignedInEmail(R"({"https://auth.x.ai::1f2e":{"key":"k","email":"g@x.ai","refresh_token":"r"}})") ==
@@ -75,6 +93,10 @@ int main() {
         stopper.join();
         Expect(r.cancelled && std::chrono::steady_clock::now() - started < std::chrono::seconds(10), "cancel");
     }
+    r = aic::RunCli(L"cmd.exe /c echo still-works& whoami.exe", L"", 20, nullptr, {}, {}, {}, {}, true);
+    Expect(r.started && r.exitCode != 0 && Has(r.output, "still-works"), "a program kept from starting others", r.output);
+    r = aic::RunCli(L"cmd.exe /c whoami.exe", L"", 20);
+    Expect(r.exitCode == 0, "... and one that is not", r.output);
     r = aic::RunCli(L"definitely-not-a-program.exe", L"", 5);
     Expect(!r.started, "a missing program does not start");
     {  // reading stdin must not hang: it is empty

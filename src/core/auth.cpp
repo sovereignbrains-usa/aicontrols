@@ -15,7 +15,7 @@ namespace aic {
 CliResult RunCli(const std::wstring& commandLine, const std::wstring& proxy, int timeoutSeconds,
                  const std::atomic<bool>* cancel, const std::function<void(const std::string&)>& onOutput,
                  const std::vector<std::pair<std::wstring, std::wstring>>& extraEnvironment, const std::wstring& cwd,
-                 const std::wstring& inputFile) {
+                 const std::wstring& inputFile, bool noChildren) {
     CliResult result;
     std::vector<std::pair<std::wstring, std::wstring>> overrides = extraEnvironment;
     if (!proxy.empty()) {
@@ -37,17 +37,23 @@ CliResult RunCli(const std::wstring& commandLine, const std::wstring& proxy, int
         return result;
     }
 
+    const DWORD attributeCount = noChildren ? 2 : 1;
     SIZE_T attributesSize = 0;
-    InitializeProcThreadAttributeList(nullptr, 1, 0, &attributesSize);
+    InitializeProcThreadAttributeList(nullptr, attributeCount, 0, &attributesSize);
     std::vector<std::byte> attributesBuffer(attributesSize);
     auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributesBuffer.data());
-    if (!InitializeProcThreadAttributeList(attributes, 1, 0, &attributesSize)) {
+    if (!InitializeProcThreadAttributeList(attributes, attributeCount, 0, &attributesSize)) {
         return result;
     }
     auto deleteAttributes = wil::scope_exit([&] { DeleteProcThreadAttributeList(attributes); });
     std::array<HANDLE, 2> inherited{nul.get(), outWrite.get()};
     if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited.data(),
                                    sizeof(inherited), nullptr, nullptr)) {
+        return result;
+    }
+    DWORD childPolicy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;  // read by CreateProcess: it has to live until then
+    if (noChildren && !UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &childPolicy,
+                                                 sizeof(childPolicy), nullptr, nullptr)) {
         return result;
     }
     STARTUPINFOEXW startup{};
@@ -61,7 +67,8 @@ CliResult RunCli(const std::wstring& commandLine, const std::wstring& proxy, int
     std::wstring command = commandLine;
     PROCESS_INFORMATION info{};
     if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE,
-                        CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                        (noChildren ? DETACHED_PROCESS : CREATE_NO_WINDOW) | CREATE_UNICODE_ENVIRONMENT |
+                            EXTENDED_STARTUPINFO_PRESENT,
                         environment.data(), cwd.empty() ? nullptr : cwd.c_str(), &startup.StartupInfo, &info)) {
         return result;
     }
@@ -149,7 +156,7 @@ std::string FindLoginUrl(const std::string& output) {
     while (end < output.size() && static_cast<unsigned char>(output[end]) > 0x20) {
         ++end;
     }
-    return output.substr(start, end - start);
+    return end == output.size() ? std::string() : output.substr(start, end - start);
 }
 
 std::wstring GrokAuthFile() {

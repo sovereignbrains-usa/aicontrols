@@ -62,6 +62,7 @@
 #include "core/title_writer.h"
 #include "core/journal.h"
 #include "core/model_router.h"
+#include "core/oauth.h"
 #include "core/pty.h"
 #include "core/reminders.h"
 #include "core/secrets.h"
@@ -132,7 +133,7 @@ constexpr UINT kMemorySaved = WM_APP + 14;  // MemorySave*: the memory committed
 constexpr UINT kGithubDone = WM_APP + 17;   // GithubDone*: the token checked, or the browser's sign-in ended
 constexpr UINT kBrowserTask = WM_APP + 18;  // std::function<void()>*: the browser tool's work for this thread
 constexpr UINT kChatTitled = WM_APP + 19;   // a chat was named: the list reads its title again
-constexpr UINT kSignInOpen = WM_APP + 20;   // SignInOpen*: GitHub's sign-in page, for a tab of the client's own browser
+constexpr UINT kSignInOpen = WM_APP + 20;   // SignInOpen*: a sign-in page, for a tab of the client's own browser
 
 struct GithubDone {
     bool check = false;     // the saved token asked of the API, not a sign-in
@@ -140,10 +141,22 @@ struct GithubDone {
     GithubSignIn result;
 };
 
+// Whose sign-in a page belongs to: several may wait at once (Google Drive's starts from a tool call), one of each.
+enum class SignInFor { Claude, Grok, Github, Drive };
+
 struct SignInOpen {
-    std::string url;        // the sign-in page
-    std::string returnUrl;  // where the site sends the person back: the client's own listener on 127.0.0.1
+    SignInFor service{};
+    std::string url;        // the sign-in page; empty: that sign-in is over, its tab goes
+    std::string returnUrl;  // where the site sends the person back: a listener on this computer, the client's or a CLI's
 };
+
+// From any thread. What one thread posts arrives in its order: a page never comes after the word that it is over.
+void PostSignIn(HWND hwnd, SignInFor service, const std::string& url, const std::string& returnUrl) {
+    auto page = std::make_unique<SignInOpen>(SignInOpen{service, url, returnUrl});
+    if (PostMessageW(hwnd, kSignInOpen, 0, reinterpret_cast<LPARAM>(page.get()))) {
+        page.release();
+    }
+}
 
 struct ReposResult {
     std::vector<GithubRepo> repos;
@@ -1630,9 +1643,9 @@ private:
     void OnGrokLogout(const GrokLogoutDone& done);
     void ShowAccountMenu();
 
-    // The connect screen: Claude, Grok and GitHub, a row each, signed in one after another in the user's own
-    // browser (where the Google session already is), never two at once. It comes up over an empty chat when
-    // something is missing, and leaves for the chat once all three are in.
+    // The connect screen: Claude, Grok and GitHub, a row each, signed in one after another in tabs of the client's own
+    // browser (the computer may be someone else's, and its browser with it), never two at once. It comes up over an
+    // empty chat when something is missing, and leaves for the chat once all three are in.
     enum class LinkState { Checking, Missing, Working, Done, Failed };
     struct AccountLink {
         LinkState state = LinkState::Checking;
@@ -1649,8 +1662,20 @@ private:
     void ConnectAll();
     void Connect(size_t row);
     void ConnectGithub();
-    void OpenSignInTab(const SignInOpen& page);  // GitHub's sign-in in a tab of the client's browser
-    void CloseSignInTab();                       // ... and away again when the sign-in is over
+    struct SignInTab {
+        SignInFor service{};
+        int page = 0;           // the browser page it shows in; 0: the system's browser has it
+        std::string url;
+        std::string returnUrl;
+    };
+    void OpenSignInTab(const SignInOpen& page);  // a sign-in in a tab of the client's browser
+    void CloseSignInTab(SignInFor service);      // ... and away again when it is over
+    void AllowReturns();
+    bool TakeClaudePage(std::string_view message);  // kSignInCopy: the page `claude auth login` wants shown
+    std::string SignInLink(size_t row) const;  // the page the row at work waits for, to copy; empty when it has none
+    void OpenLink(const std::wstring& url);     // a link of the chat: a tab of the client's browser, where it can
+    int OpenInTab(const std::wstring& url);     // the browser page it got
+    void OpenOutside(const std::wstring& url);  // the system's browser (or mail program)
     void CancelConnect();
     void StepClaude();
     void FinishLink(size_t row, bool ok, std::wstring text);
@@ -2157,7 +2182,8 @@ private:
     bool grokLeaving_ = false;       // `grok logout` runs on the same thread
     bool loginWaiting_ = false;      // `claude auth login` runs: the user is in the browser
     bool restartAfterAuth_ = false;  // signed in: the CLI starts over to pick the account up
-    std::string loginUrl_;
+    std::string loginUrl_;           // the link the CLI printed: for a browser on another computer, with a code to paste
+    std::string loginTicket_;        // what the CLI's BROWSER shows with its page (TakeClaudePage)
     std::wstring authNote_;          // why the last attempt failed
     std::thread authThread_;
     std::atomic<bool> authCancel_ = false;
@@ -2172,7 +2198,7 @@ private:
     std::thread githubThread_;       // the token's check, or the browser's sign-in
     bool githubBusy_ = false;        // ... runs
     std::atomic<bool> githubCancel_ = false;
-    int signInPage_ = 0;             // the browser page GitHub's sign-in shows in (0: none; the tool's own page is 0 too)
+    std::vector<SignInTab> signIns_;  // the sign-ins that wait for their pages, one of a service
     bool claudeMissing_ = false;     // no claude.exe was found: the connect screen takes the empty chat
     bool setupBusy_ = false;         // the installer or the updater runs
     bool setupInstalling_ = false;   // ... and has the build already
@@ -2986,6 +3012,9 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
                                     [this](int page) { ClosePopupTab(page); });
         browserView_->SetTitleHook([this] { Refresh(); });  // the tabs are named after their pages
         SetBrowserPage(browserView_.get());
+        SetSignInOpener([hwnd = hwnd_](const std::string& url, const std::string& returnUrl) {
+            PostSignIn(hwnd, SignInFor::Drive, url, returnUrl);  // the only one that names no opener of its own
+        });
         // The frame is recalculated without the caption (WM_NCCALCSIZE).
         SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
         return 0;
@@ -3078,6 +3107,13 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
         const std::unique_ptr<SignInOpen> payload(reinterpret_cast<SignInOpen*>(lParam));
         OpenSignInTab(*payload);
         return 0;
+    }
+    case WM_COPYDATA: {
+        const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lParam);
+        return data != nullptr && data->dwData == kSignInCopy && data->lpData != nullptr &&
+                       TakeClaudePage({static_cast<const char*>(data->lpData), data->cbData})
+                   ? TRUE
+                   : FALSE;
     }
     case kAuthUrl: {
         const std::unique_ptr<std::string> payload(reinterpret_cast<std::string*>(lParam));
@@ -3450,7 +3486,7 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
                 ClearFeedSelection();
                 const std::wstring url = LinkAt(Layout(), at.x, at.y);
                 if (url.starts_with(L"http://") || url.starts_with(L"https://") || url.starts_with(L"mailto:")) {
-                    ShellExecuteW(hwnd_, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    OpenLink(url);
                 } else if (IsLocalPath(url) && IsPreviewable(url)) {
                     OpenPreview(url);
                 } else if (IsLocalPath(url)) {
@@ -3913,6 +3949,7 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
         }
         if (browserView_) {
             SetBrowserPage(nullptr);
+            SetSignInOpener({});
             browserView_->Shutdown();
             browserView_.reset();
         }
@@ -3996,7 +4033,7 @@ void ChatWindow::OnClick(float x, float y) {
             return;
         case Target::GrokInstall:
             ClosePopup();
-            InstallGrokCli();  // the download, then the sign-in in the browser; the models come when it is done
+            InstallGrokCli();  // the download, then the sign-in in a browser tab; the models come when it is done
             return;
         case Target::FastToggle:
             ToggleFast();
@@ -4064,8 +4101,8 @@ void ChatWindow::OnClick(float x, float y) {
         SignOutLink(hit.row);
         break;
     case Target::ConnectLink:
-        if (SetClipboardText(hwnd_, ToWide(loginUrl_))) {
-            Flash(L"Ссылка на вход скопирована: откройте её в нужном браузере");
+        if (const std::string link = SignInLink(hit.row); !link.empty() && SetClipboardText(hwnd_, ToWide(link))) {
+            Flash(L"Ссылка на вход скопирована: откройте её в нужном браузере на этом компьютере");
         }
         break;
     case Target::ConnectLater:
@@ -4925,7 +4962,7 @@ Hit ChatWindow::HitTest(float x, float y) const {
                 continue;
             }
             const LinkState state = links_[i].state;
-            if (i == connectRow_ && i == kClaudeLink && loginWaiting_ && !loginUrl_.empty()) {
+            if (!SignInLink(i).empty()) {
                 return {Target::ConnectLink, i};
             }
             if (connectRow_ == kNoLink && (state == LinkState::Missing || state == LinkState::Failed)) {
@@ -8176,7 +8213,9 @@ void ChatWindow::OnAuthStatus(const AuthStatus& status) {
     Refresh();
 }
 
-// `claude auth login` opens the browser itself and ends when the page has handed the code back.
+// `claude auth login` opens its page through BROWSER, which is this program: it hands the page over (kSignInCopy) and the
+// window shows it in a tab. A CLI that does not know BROWSER opens the system's browser. It ends when the page has
+// handed the code back.
 void ChatWindow::SignIn() {
     if (authWorking_) {
         return;
@@ -8195,9 +8234,15 @@ void ChatWindow::SignIn() {
     loginUrl_.clear();
     authNote_.clear();
     authCancel_ = false;
+    loginTicket_ = RandomToken(24);
+    std::vector<std::pair<std::wstring, std::wstring>> browser;
+    if (!loginTicket_.empty()) {
+        browser = {{L"BROWSER", OwnExe()},
+                   {L"AIC_SIGNIN", std::format(L"{:x}:{}", reinterpret_cast<ULONG_PTR>(hwnd_), ToWide(loginTicket_))}};
+    }
     const HWND hwnd = hwnd_;
     const std::atomic<bool>* cancel = &authCancel_;
-    authThread_ = std::thread([hwnd, exe, cancel] {
+    authThread_ = std::thread([hwnd, exe, cancel, browser] {
         std::string seen;
         bool urlSent = false;
         const CliResult run = RunCli(
@@ -8213,7 +8258,8 @@ void ChatWindow::SignIn() {
                         payload.release();
                     }
                 }
-            });
+            },
+            browser);
         auto done = std::make_unique<LoginDone>();
         done->cancelled = run.cancelled;
         done->timedOut = run.timedOut;
@@ -8231,6 +8277,8 @@ void ChatWindow::OnLoginDone(const LoginDone& done) {
     loginWaiting_ = false;
     authWorking_ = false;
     loginUrl_.clear();
+    loginTicket_.clear();
+    CloseSignInTab(SignInFor::Claude);
     if (done.cancelled) {
         authNote_ = L"Вход отменён.";
     } else if (done.timedOut) {
@@ -8593,9 +8641,9 @@ void ChatWindow::InstallGrokCli() {
     setupPercent_ = 0;
     setupCancel_ = false;
     const bool installed = !FindGrokExe().empty();
-    links_[kGrokLink].note = installed ? L"Жду вход в браузере" : L"Загружаю…";
+    links_[kGrokLink].note = installed ? L"Жду вход во вкладке браузера" : L"Загружаю…";
     if (!ConnectShown()) {
-        Flash(installed ? L"Войдите в аккаунт x.ai в открывшемся браузере" : L"Скачиваю Grok…", 60000);
+        Flash(installed ? L"Войдите в аккаунт x.ai во вкладке браузера" : L"Скачиваю Grok…", 60000);
     }
     const HWND hwnd = hwnd_;
     const std::atomic<bool>* cancel = &setupCancel_;
@@ -8607,7 +8655,24 @@ void ChatWindow::InstallGrokCli() {
             error);
         if (ok && GrokSignedIn().empty()) {
             PostSetup(hwnd, SetupEvent{100, true, false, false, false, true, {}});
-            const CliResult run = RunCli(L"\"" + FindGrokExe() + L"\" login --oauth", PickProxy(), 300, cancel);
+            // The CLI prints its page and opens the system's browser with it. Kept from starting anything, it only
+            // prints: the page shows in a tab here.
+            const std::wstring login = L"\"" + FindGrokExe() + L"\" login --oauth";
+            std::string seen;
+            bool shown = false;
+            CliResult run = RunCli(
+                login, PickProxy(), 300, cancel,
+                [&](const std::string& text) {
+                    seen += text;
+                    if (const std::string url = shown ? std::string() : FindLoginUrl(seen); !url.empty()) {
+                        shown = true;
+                        PostSignIn(hwnd, SignInFor::Grok, url, ReturnAddress(url));
+                    }
+                },
+                {}, {}, {}, true);
+            if (!shown && !run.cancelled && !run.timedOut && GrokSignedIn().empty()) {
+                run = RunCli(login, PickProxy(), 300, cancel);  // a CLI that cannot do without: the system's browser then
+            }
             if (run.cancelled) {
                 ok = false;
                 error = "Cancelled";
@@ -8767,9 +8832,9 @@ void ChatWindow::OnSetupEvent(const SetupEvent& event) {
     if (event.grok) {
         if (!event.finished) {
             if (event.installing) {
-                links_[kGrokLink].note = L"Жду вход в браузере";
+                links_[kGrokLink].note = L"Жду вход во вкладке браузера";
                 if (!ConnectShown()) {
-                    Flash(L"Grok скачан. Войдите в аккаунт x.ai в открывшемся браузере", 300000);
+                    Flash(L"Grok скачан. Войдите в аккаунт x.ai во вкладке браузера", 300000);
                 }
             } else if (event.percent != setupPercent_) {
                 setupPercent_ = event.percent;
@@ -8782,6 +8847,7 @@ void ChatWindow::OnSetupEvent(const SetupEvent& event) {
             return;
         }
         setupBusy_ = false;
+        CloseSignInTab(SignInFor::Grok);
         if (!ConnectShown()) {
             Flash(event.ok ? std::wstring(L"Grok подключён") : std::wstring(), event.ok ? 5000 : 1);
         }
@@ -9058,10 +9124,7 @@ void ChatWindow::ConnectGithub() {
     const std::atomic<bool>* cancel = &githubCancel_;
     // The sign-in page opens in a tab of the client's own browser, not in the system's: the window thread shows it.
     const SignInOpener open = [hwnd](const std::string& url, const std::string& returnUrl) {
-        auto page = std::make_unique<SignInOpen>(SignInOpen{url, returnUrl});
-        if (PostMessageW(hwnd, kSignInOpen, 0, reinterpret_cast<LPARAM>(page.get()))) {
-            page.release();
-        }
+        PostSignIn(hwnd, SignInFor::Github, url, returnUrl);
     };
     githubThread_ = std::thread([hwnd, app, cancel, open] {
         auto done = std::make_unique<GithubDone>();
@@ -9072,39 +9135,102 @@ void ChatWindow::ConnectGithub() {
     });
 }
 
-// The sign-in page in a new tab of the client's browser (its own profile keeps the person signed in to GitHub). The
-// page may come back to the client's listener on 127.0.0.1, which the browser refuses otherwise.
+// The sign-in page in a new tab of the client's browser (its own profile keeps the person signed in to the site). The
+// page may come back to the listener on this computer that waits for it, which the browser refuses otherwise.
 void ChatWindow::OpenSignInTab(const SignInOpen& page) {
-    if (!githubBusy_) {  // the sign-in is over already
+    CloseSignInTab(page.service);
+    if (page.url.empty() || (page.service == SignInFor::Claude && !loginWaiting_)) {  // over, or over already
         return;
     }
-    if (!browserView_) {
-        ShellExecuteW(hwnd_, L"open", ToWide(page.url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    signIns_.push_back({page.service, 0, page.url, page.returnUrl});
+    if (!browserView_ || !BrowserView::Available()) {
+        OpenOutside(ToWide(page.url));
         return;
     }
-    CloseSignInTab();
-    browserView_->Start();  // the person's tabs need their profile; the tool's own tab stays away
-    const int slot = browserView_->AddPage();
-    signInPage_ = slot;
-    browserView_->AllowReturn(page.returnUrl);
-    AttachBrowserTab(slot, false);
-    browserView_->Navigate(ToWide(page.url));
+    AllowReturns();
+    signIns_.back().page = OpenInTab(ToWide(page.url));
+    AnnounceAway(L"Ждёт входа", L"Страница входа открыта во вкладке браузера", sessionId_);
+    Refresh();
 }
 
 // The sign-in is over (the token came, it was refused, cancelled or timed out): its tab goes, and so does the way back.
-void ChatWindow::CloseSignInTab() {
-    const int slot = std::exchange(signInPage_, 0);
-    if (browserView_) {
-        browserView_->AllowReturn({});
-    }
-    if (slot == 0) {
+void ChatWindow::CloseSignInTab(SignInFor service) {
+    const auto found = std::ranges::find(signIns_, service, &SignInTab::service);
+    if (found == signIns_.end()) {
         return;
     }
+    const int slot = found->page;
+    signIns_.erase(found);
+    AllowReturns();
     for (const auto& tab : tabs_) {
-        if (tab->browser && tab->browserPage == slot) {  // still there: the person may have closed it already
+        if (slot != 0 && tab->browser && tab->browserPage == slot) {  // still there: the person may have closed it already
             ClosePopupTab(slot);
             return;
         }
+    }
+}
+
+void ChatWindow::AllowReturns() {
+    if (!browserView_) {
+        return;
+    }
+    std::vector<std::string> returns;
+    for (const SignInTab& tab : signIns_) {
+        returns.push_back(tab.returnUrl);
+    }
+    browserView_->AllowReturn(std::move(returns));
+}
+
+// "<ticket>\n<address>" from the program the CLI ran as its BROWSER. Any program of this user can send such a message:
+// only the one that was given this sign-in's ticket is heard. Posted on, not shown here: the sender waits, and
+// WebView2 takes no calls while another program's message is being answered.
+bool ChatWindow::TakeClaudePage(std::string_view message) {
+    const size_t line = message.find('\n');
+    if (!loginWaiting_ || loginTicket_.empty() || line == std::string_view::npos || message.size() > 16384 ||
+        message.substr(0, line) != loginTicket_) {
+        return false;
+    }
+    const std::string url(message.substr(line + 1));
+    if (!url.starts_with("https://") || std::ranges::any_of(url, [](unsigned char c) { return c <= 0x20; })) {
+        return false;
+    }
+    PostSignIn(hwnd_, SignInFor::Claude, url, ReturnAddress(url));
+    return true;
+}
+
+std::string ChatWindow::SignInLink(size_t row) const {
+    if (row != connectRow_ || row >= links_.size()) {
+        return {};
+    }
+    const SignInFor service = row == kClaudeLink ? SignInFor::Claude : row == kGrokLink ? SignInFor::Grok : SignInFor::Github;
+    if (const auto found = std::ranges::find(signIns_, service, &SignInTab::service); found != signIns_.end()) {
+        return found->url;
+    }
+    return row == kClaudeLink && loginWaiting_ ? loginUrl_ : std::string();
+}
+
+// A page on this computer or in the home network (a site being built, a router) stays with the system: the client's
+// browser refuses those.
+void ChatWindow::OpenLink(const std::wstring& url) {
+    const bool web = url.starts_with(L"http://") || url.starts_with(L"https://");
+    if (web && browserView_ && !LocalBrowserAddress(ToUtf8(url)) && BrowserView::Available()) {
+        OpenInTab(url);
+    } else {
+        OpenOutside(url);
+    }
+}
+
+int ChatWindow::OpenInTab(const std::wstring& url) {
+    browserView_->Start();  // the person's tabs need their profile; the tool's own tab stays away
+    const int page = browserView_->AddPage();
+    AttachBrowserTab(page, false);
+    browserView_->Navigate(url);
+    return page;
+}
+
+void ChatWindow::OpenOutside(const std::wstring& url) {
+    if (url.starts_with(L"http://") || url.starts_with(L"https://") || url.starts_with(L"mailto:")) {
+        ShellExecuteW(hwnd_, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
 }
 
@@ -9203,7 +9329,7 @@ void ChatWindow::OnGithubDone(const GithubDone& done) {
         Refresh();
         return;
     }
-    CloseSignInTab();
+    CloseSignInTab(SignInFor::Github);
     if (result.token.empty()) {
         FinishLink(kGithubLink, false, ToWide(result.error));
         return;
@@ -9222,7 +9348,7 @@ void ChatWindow::OnGithubDone(const GithubDone& done) {
 void ChatWindow::PaintConnect(const Geometry& g) {
     const float top = g.links[0].top;
     Text(L"Подключения", greeting_.get(), D2D1::RectF(g.left, top - 66, g.left + g.column, top - 36), kPrimary);
-    Text(L"По очереди, в вашем браузере: там, где вы уже вошли в Google", notice_.get(),
+    Text(L"По очереди, во вкладках браузера этого окна", notice_.get(),
          D2D1::RectF(g.left, top - 32, g.left + g.column, top - 12), kSecondary);
     const float turn = static_cast<float>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                               std::chrono::steady_clock::now().time_since_epoch())
@@ -9270,7 +9396,7 @@ void ChatWindow::PaintConnect(const Geometry& g) {
             if (i == kClaudeLink) {
                 status = setupBusy_ ? (setupInstalling_ ? std::wstring(L"Устанавливаю…")
                                                         : L"Загружаю… " + std::to_wstring(setupPercent_) + L"%")
-                                    : loginWaiting_ ? L"Жду вход в браузере" : claudeLeaving_ ? L"Выхожу…" : L"Проверяю…";
+                                    : loginWaiting_ ? L"Жду вход во вкладке браузера" : claudeLeaving_ ? L"Выхожу…" : L"Проверяю…";
             } else {
                 status = link.note.empty() ? std::wstring(L"Проверяю…") : link.note;
             }
@@ -9292,7 +9418,7 @@ void ChatWindow::PaintConnect(const Geometry& g) {
                               (hover_.target == Target::ConnectRow || hover_.target == Target::ConnectLink ||
                                hover_.target == Target::ConnectSignOut);
         if (working) {
-            if (i == kClaudeLink && loginWaiting_ && !loginUrl_.empty()) {
+            if (!SignInLink(i).empty()) {
                 Fill(button, 8.f, onButton ? kLine : kWindow);
                 Text(L"Ссылка", button_.get(), button, kPrimary);
                 spinner({button.left - 18.f, middle}, kAccent);
@@ -11953,7 +12079,7 @@ void ChatWindow::MoveChat(std::wstring from, SessionInfo session, std::wstring t
 // the whole message.
 void ChatWindow::ShowCopyMenu(POINT screen, D2D1_POINT_2F at) {
     constexpr UINT kSelection = 1, kOpenLink = 2, kCopyLink = 3, kCopyCode = 4, kCopyMessage = 5, kReveal = 6,
-                   kPreview = 7;
+                   kPreview = 7, kOutside = 8;
     const Geometry g = Layout();
     const float y = at.y;
     const FeedItem* codeOwner = nullptr;
@@ -11980,6 +12106,9 @@ void ChatWindow::ShowCopyMenu(POINT screen, D2D1_POINT_2F at) {
     } else if (link != nullptr && !link->url.empty()) {
         separate();
         AppendMenuW(menu.get(), MF_STRING, kOpenLink, L"Открыть ссылку");
+        if (link->url.starts_with(L"http://") || link->url.starts_with(L"https://")) {
+            AppendMenuW(menu.get(), MF_STRING, kOutside, L"Открыть в системном браузере");
+        }
         AppendMenuW(menu.get(), MF_STRING, kCopyLink, L"Копировать ссылку");
     }
     // One copy. Selection, the code block and the whole message used to sit together, three labels for one gesture
@@ -12005,9 +12134,13 @@ void ChatWindow::ShowCopyMenu(POINT screen, D2D1_POINT_2F at) {
     case kOpenLink:
         if (path) {
             OpenFile(link->url);
-        } else if (link != nullptr && (link->url.starts_with(L"http://") || link->url.starts_with(L"https://") ||
-                                       link->url.starts_with(L"mailto:"))) {
-            ShellExecuteW(hwnd_, L"open", link->url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        } else if (link != nullptr) {
+            OpenLink(link->url);
+        }
+        break;
+    case kOutside:
+        if (link != nullptr) {
+            OpenOutside(link->url);
         }
         break;
     case kPreview:
@@ -13202,9 +13335,9 @@ std::wstring ChatWindow::TooltipText() {
         return hover_.row < links_.size() && links_[hover_.row].state == LinkState::Failed ? links_[hover_.row].note
                                                                                             : std::wstring();
     case Target::ConnectLink:
-        return L"Скопировать ссылку на вход: если браузер не открылся или открылся не тот";
+        return L"Скопировать ссылку на вход, чтобы открыть её в другом браузере на этом компьютере";
     case Target::ConnectAll:
-        return L"Claude, Grok и GitHub по очереди, в браузере по умолчанию; уже подключённые пропускаются";
+        return L"Claude, Grok и GitHub по очереди, во вкладках браузера этого окна; уже подключённые пропускаются";
     case Target::TermAdd:
         return Tab() != nullptr && Tab()->browser ? L"Новый браузер" : L"Новый терминал";
     case Target::TermTabClose:
@@ -13787,10 +13920,19 @@ void ChatWindow::ShowTabMenu(size_t index, POINT screen) {
         return;
     }
     if (tabs_[index]->browser) {
-        constexpr UINT kNewBrowser = 1, kNewShell = 2, kCloseBrowser = 3;
+        constexpr UINT kNewBrowser = 1, kNewShell = 2, kCloseBrowser = 3, kOutside = 4;
+        // A sign-in's tab gives its first address: the page it is on by now may hold a step that is good only there.
+        const int page = tabs_[index]->browserPage;
+        const auto signIn = std::ranges::find(signIns_, page, &SignInTab::page);
+        const std::wstring address = page != 0 && signIn != signIns_.end() ? ToWide(signIn->url)
+                                     : browserView_                        ? browserView_->PageAddress(page)
+                                                                           : std::wstring();
         wil::unique_hmenu menu(CreatePopupMenu());
         AppendMenuW(menu.get(), MF_STRING, kNewBrowser, L"Новый браузер");
         AppendMenuW(menu.get(), MF_STRING, kNewShell, L"Новый терминал");
+        if (address.starts_with(L"http://") || address.starts_with(L"https://")) {
+            AppendMenuW(menu.get(), MF_STRING, kOutside, L"Открыть в системном браузере");
+        }
         AppendMenuW(menu.get(), MF_STRING, kCloseBrowser, L"Закрыть");
         switch (Menu(menu.get(), screen)) {
         case kNewBrowser:
@@ -13798,6 +13940,9 @@ void ChatWindow::ShowTabMenu(size_t index, POINT screen) {
             break;
         case kNewShell:
             AddTerminalTab();
+            break;
+        case kOutside:
+            OpenOutside(address);
             break;
         case kCloseBrowser:
             CloseTerminalTab(index);
@@ -16623,7 +16768,8 @@ void ChatWindow::Add(Kind kind, std::wstring text, bool leading) {
 void ChatWindow::FillGallery() {
     if (galleryConnect_) {
         links_[kClaudeLink] = {LinkState::Done, L"someone@gmail.com", {}};
-        links_[kGrokLink] = {LinkState::Working, {}, L"Жду вход в браузере"};
+        links_[kGrokLink] = {LinkState::Working, {}, L"Жду вход во вкладке браузера"};
+        signIns_.push_back({SignInFor::Grok, 0, "https://auth.x.ai/oauth2/authorize?sample=1", {}});  // its "Ссылка"
         links_[kGithubLink] = {LinkState::Failed, {},
                                L"GitHub refused the sign-in: access_denied — The user has denied your application access, "
                                L"а это длинный хвост, который в строку не влезет"};

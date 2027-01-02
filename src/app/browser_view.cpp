@@ -346,20 +346,37 @@ void BrowserView::Navigate(const std::wstring& url) {
     Go(url);
 }
 
-void BrowserView::AllowReturn(const std::string& url) {
-    signInReturn_ = url;
+void BrowserView::AllowReturn(std::vector<std::string> urls) {
+    std::erase(urls, std::string());
+    for (std::string& url : urls) {
+        // Without a path ("http://127.0.0.1:5000", Google Drive's) the browser asks for "/".
+        if (const size_t host = url.find("://"); host != std::string::npos && url.find('/', host + 3) == std::string::npos) {
+            url += '/';
+        }
+    }
+    signInReturns_ = std::move(urls);
 }
 
-// What a page may be sent to by itself: MayNavigate's addresses, and the one local address a sign-in waits at: that
-// exact listener (scheme, host, port and path), with a query or nothing after it.
+bool BrowserView::Available() {
+    wil::unique_cotaskmem_string version;
+    return SUCCEEDED(GetAvailableCoreWebView2BrowserVersionString(nullptr, &version)) && version != nullptr;
+}
+
+// What a page may be sent to by itself: MayNavigate's addresses, and the local ones the sign-ins wait at: those
+// exact listeners (scheme, host, port and path), with a query or nothing after it.
 bool BrowserView::MayNavigateTo(const std::string& url) const {
     if (MayNavigate(url)) {
         return true;
     }
-    if (signInReturn_.empty() || !url.starts_with(signInReturn_)) {
-        return false;
-    }
-    return url.size() == signInReturn_.size() || url[signInReturn_.size()] == '?' || url[signInReturn_.size()] == '#';
+    return std::ranges::any_of(signInReturns_, [&](const std::string& back) {
+        return url.starts_with(back) && (url.size() == back.size() || url[back.size()] == '?' || url[back.size()] == '#');
+    });
+}
+
+// Each page keeps its own: a second tab opened while the engine starts must not take the first one's address.
+std::wstring& BrowserView::Pending() {
+    const size_t index = static_cast<size_t>(page_ - 1);
+    return page_ > 0 && index < extras_.size() ? extras_[index].pending : pending_;
 }
 
 void BrowserView::Go(const std::wstring& url) {
@@ -368,7 +385,7 @@ void BrowserView::Go(const std::wstring& url) {
     }
     if (ICoreWebView2* view = ActiveView()) {
         view->Navigate(url.c_str());
-        pending_.clear();
+        Pending().clear();
         if (ICoreWebView2Controller* controller = ActiveController()) {
             controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
         }
@@ -376,7 +393,7 @@ void BrowserView::Go(const std::wstring& url) {
         if (edit_ != nullptr) {
             SetWindowTextW(edit_, url.c_str());
         }
-        pending_ = url;  // the page is still starting: it opens this once it exists
+        Pending() = url;  // the page is still starting: it opens this once it exists
     }
     InvalidateBar();
 }
@@ -1160,8 +1177,8 @@ void BrowserView::InvalidateBar() {
     InvalidateRect(host_, &bar, FALSE);
 }
 
-std::wstring BrowserView::ActiveSource() const {
-    ICoreWebView2* view = ActiveView();
+std::wstring BrowserView::PageAddress(int slot) const {
+    ICoreWebView2* view = ViewOf(slot);
     if (view == nullptr) {
         return {};
     }
@@ -1492,11 +1509,11 @@ Gdiplus::Bitmap* BrowserView::Icon(const std::wstring& host) {
     return slot.get();
 }
 
-ICoreWebView2* BrowserView::ActiveView() const {
-    if (page_ <= 0) {
+ICoreWebView2* BrowserView::ViewOf(int slot) const {
+    if (slot <= 0) {
         return view_.get();
     }
-    const size_t index = static_cast<size_t>(page_ - 1);
+    const size_t index = static_cast<size_t>(slot - 1);
     return index < extras_.size() ? extras_[index].view.get() : nullptr;
 }
 
@@ -1675,12 +1692,8 @@ void BrowserView::CreateExtra(size_t index) {
                        }
                        Arm(arrived.view.get(), environment_.get());
                        WatchAddress(arrived.view.get());
-                       if (page_ == slot && !pending_.empty()) {
-                           arrived.view->Navigate(pending_.c_str());
-                           pending_.clear();
-                       } else {
-                           arrived.view->Navigate(L"about:blank");
-                       }
+                       const std::wstring first = std::exchange(arrived.pending, {});
+                       arrived.view->Navigate(first.empty() ? L"about:blank" : first.c_str());
                        LayoutPage();
                        if (host_ != nullptr) {
                            InvalidateRect(host_, nullptr, FALSE);
@@ -1704,12 +1717,7 @@ void BrowserView::SetTitleHook(std::function<void()> changed) {
 
 // Read on every paint and layout, so the engine is asked only when a page says its title or address changed.
 std::wstring BrowserView::PageTitle(int slot) const {
-    ICoreWebView2* view = nullptr;
-    if (slot <= 0) {
-        view = view_.get();
-    } else if (static_cast<size_t>(slot - 1) < extras_.size()) {
-        view = extras_[static_cast<size_t>(slot - 1)].view.get();
-    }
+    ICoreWebView2* view = ViewOf(slot);
     if (view == nullptr) {
         return {};
     }
@@ -1886,7 +1894,7 @@ void BrowserView::ShowPage(int slot) {
     }
     ICoreWebView2* view = ActiveView();
     if (view == nullptr) {
-        SetWindowTextW(edit_, L"");
+        SetWindowTextW(edit_, Pending().c_str());
         return;
     }
     wil::unique_cotaskmem_string source;

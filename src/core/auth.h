@@ -31,16 +31,19 @@ struct CliResult {
 // Runs a command line without a window and waits for it. Its standard input is empty, its output is collected
 // (and passed to onOutput as it comes). The CLI goes through `proxy` (http://host:port) when it is not empty.
 // Only the process itself is killed on timeout or cancel: a browser it opened is not ours to close.
+// `noChildren`: Windows refuses it any process of its own, so a CLI that would open the system's browser cannot. It
+// has no console then: with a hidden one Windows would have to start conhost for it, and the program dies at once.
 CliResult RunCli(const std::wstring& commandLine, const std::wstring& proxy, int timeoutSeconds,
                  const std::atomic<bool>* cancel = nullptr,
                  const std::function<void(const std::string&)>& onOutput = {},
                  const std::vector<std::pair<std::wstring, std::wstring>>& extraEnvironment = {},
-                 const std::wstring& cwd = {}, const std::wstring& inputFile = {});
+                 const std::wstring& cwd = {}, const std::wstring& inputFile = {}, bool noChildren = false);
 
 AuthStatus ParseAuthStatus(const std::string& output);
 // `claude auth status`
 AuthStatus QueryAuthStatus(const std::wstring& claudeExe, const std::wstring& proxy);
-// The first https:// link in the CLI's login output (the page to open when the browser did not), or "".
+// The first https:// link in the CLI's login output (the page to sign in on), or "". The output comes in pieces: a
+// link nothing follows yet may be cut short, so it is not one until the text goes on after it.
 std::string FindLoginUrl(const std::string& output);
 
 // Where the Grok CLI keeps its sign-in: %USERPROFILE%\.grok\auth.json.

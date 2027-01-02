@@ -1520,7 +1520,7 @@ Json Tools::Definitions() const {
              {"description",
               "Search the user's Google Drive (read only), newest first: name, id, type, modified, bytes. `text` finds "
               "words in names and contents; `folder` lists one folder by id; `q` is Drive's own query syntax "
-              "(e.g. mimeType = 'application/pdf'). The first call opens the browser for the user's Google sign-in."},
+              "(e.g. mimeType = 'application/pdf'). The first call opens the user's Google sign-in in a tab of the client's browser."},
              {"inputSchema",
               Schema({{"text", str},
                       {"folder", {{"type", "string"}, {"description", "A folder's id: only what is in it"}}},

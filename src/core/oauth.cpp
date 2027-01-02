@@ -13,6 +13,7 @@
 #include <array>
 #include <cctype>
 #include <format>
+#include <mutex>
 
 #include <wil/resource.h>
 
@@ -41,15 +42,6 @@ std::string Base64Url(const unsigned char* data, size_t size) {
     return out;
 }
 
-std::string RandomToken(size_t bytes) {
-    std::array<unsigned char, 64> random{};
-    bytes = std::min(bytes, random.size());
-    if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, random.data(), static_cast<ULONG>(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG))) {
-        return {};
-    }
-    return Base64Url(random.data(), bytes);
-}
-
 std::string Sha256Url(const std::string& text) {
     std::array<unsigned char, 32> hash{};
     BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, reinterpret_cast<PUCHAR>(const_cast<char*>(text.data())),
@@ -71,19 +63,14 @@ std::string PercentDecode(std::string_view text) {
     return out;
 }
 
-// The value of `key` in the query of "GET /path?a=b&c=d HTTP/1.1".
-std::string QueryValue(const std::string& request, std::string_view key) {
-    const size_t start = request.find("GET ");
-    if (start != 0) {
+// The value of `key` in an address's query.
+std::string AddressValue(std::string_view address, std::string_view key) {
+    const size_t question = address.find('?');
+    if (question == std::string_view::npos) {
         return {};
     }
-    const size_t end = request.find(' ', 4);
-    const std::string target = request.substr(4, end == std::string::npos ? std::string::npos : end - 4);
-    const size_t question = target.find('?');
-    if (question == std::string::npos) {
-        return {};
-    }
-    std::string_view rest = std::string_view(target).substr(question + 1);
+    std::string_view rest = address.substr(question + 1);
+    rest = rest.substr(0, rest.find('#'));
     while (!rest.empty()) {
         const size_t amp = rest.find('&');
         const std::string_view pair = rest.substr(0, amp);
@@ -94,6 +81,18 @@ std::string QueryValue(const std::string& request, std::string_view key) {
     }
     return {};
 }
+
+// The same of "GET /path?a=b&c=d HTTP/1.1".
+std::string QueryValue(const std::string& request, std::string_view key) {
+    if (!request.starts_with("GET ")) {
+        return {};
+    }
+    const std::string_view target = std::string_view(request).substr(4);
+    return AddressValue(target.substr(0, target.find(' ')), key);
+}
+
+std::mutex openerMutex;
+SignInOpener defaultOpener;  // under openerMutex: set by the window, read by the thread of a tool call
 
 struct SocketGuard {
     SOCKET socket = INVALID_SOCKET;
@@ -195,6 +194,15 @@ std::string UrlEncode(std::string_view text) {
     return out;
 }
 
+std::string RandomToken(size_t bytes) {
+    std::array<unsigned char, 64> random{};
+    bytes = std::min(bytes, random.size());
+    if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, random.data(), static_cast<ULONG>(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG))) {
+        return {};
+    }
+    return Base64Url(random.data(), bytes);
+}
+
 std::string FormBody(const std::vector<std::pair<std::string, std::string>>& fields) {
     std::string body;
     for (const auto& [key, value] : fields) {
@@ -210,9 +218,38 @@ std::string OAuthPage(std::string_view message, bool ok) {
         ok ? "#e6e6e6" : "#f06060", HtmlEscape(message));
 }
 
+void SetSignInOpener(SignInOpener open) {
+    std::lock_guard lock(openerMutex);
+    defaultOpener = std::move(open);
+}
+
+std::string ReturnAddress(std::string_view authorizeUrl) {
+    const std::string address = AddressValue(authorizeUrl, "redirect_uri");
+    for (const std::string_view host : {"http://127.0.0.1:", "http://localhost:", "http://[::1]:"}) {
+        if (!address.starts_with(host)) {
+            continue;
+        }
+        size_t end = host.size();
+        while (end < address.size() && std::isdigit(static_cast<unsigned char>(address[end]))) {
+            ++end;
+        }
+        // After the port the path or nothing: "http://localhost:80@example.com/" is another host's.
+        if (end == host.size() || (end < address.size() && address[end] != '/')) {
+            return {};
+        }
+        return address.substr(0, address.find_first_of("?#"));
+    }
+    return {};
+}
+
 BrowserEnd BrowserSignIn(const std::string& authorize, const std::string& path, std::string_view service,
                          const std::function<std::string(const OAuthGrant&)>& exchange, const std::atomic<bool>& cancel,
-                         std::chrono::seconds wait, std::string& error, const SignInOpener& open) {
+                         std::chrono::seconds wait, std::string& error, const SignInOpener& opener) {
+    SignInOpener open = opener;
+    if (!open) {
+        std::lock_guard lock(openerMutex);
+        open = defaultOpener;
+    }
     WSADATA data{};
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
         error = "WSAStartup failed";
@@ -249,6 +286,11 @@ BrowserEnd BrowserSignIn(const std::string& authorize, const std::string& path, 
     } else {
         ShellExecuteW(nullptr, L"open", ToWide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
+    const auto over = wil::scope_exit([&] {
+        if (open) {
+            open({}, {});
+        }
+    });
 
     const auto deadline = std::chrono::steady_clock::now() + wait;
     while (!cancel && std::chrono::steady_clock::now() < deadline) {
