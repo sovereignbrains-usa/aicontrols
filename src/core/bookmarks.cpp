@@ -57,7 +57,8 @@ std::wstring Normal(std::wstring_view url) {
 }  // namespace
 
 std::vector<Bookmark> DefaultBookmarks() {
-    // The chats people use most, the order roughly by how often; all open in the tab as they are.
+    // The chats people use most, the order roughly by how often, then the services around them; all open in the tab
+    // as they are.
     return {
         {L"ChatGPT", L"https://chatgpt.com/"},
         {L"Claude", L"https://claude.ai/"},
@@ -71,6 +72,9 @@ std::vector<Bookmark> DefaultBookmarks() {
         {L"GLM", L"https://chat.z.ai/"},
         {L"Copilot", L"https://copilot.microsoft.com/"},
         {L"AI Studio", L"https://aistudio.google.com/"},
+        {L"Cloudflare", L"https://dash.cloudflare.com/"},
+        {L"GitHub", L"https://github.com/"},
+        {L"Google Drive", L"https://drive.google.com/"},
     };
 }
 

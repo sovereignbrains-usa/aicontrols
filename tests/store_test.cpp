@@ -166,6 +166,14 @@ int main() {
         auto marks = aic::LoadBookmarks();
         Expect(marks.size() == aic::DefaultBookmarks().size() && marks.front().name == L"ChatGPT",
                "no file: the cloud AIs to start with");
+        std::ifstream rc(fs::path(AIC_SOURCE_DIR) / L"src/app/aicontrols.rc");
+        const std::string resources((std::istreambuf_iterator<char>(rc)), std::istreambuf_iterator<char>());
+        for (const aic::Bookmark& mark : aic::DefaultBookmarks()) {  // none starts as a letter
+            const std::string host = aic::ToUtf8(aic::BookmarkHost(mark.url));
+            Expect(resources.find("\n" + host + " FAVICON \"../../assets/favicons/" + host + ".png\"") !=
+                       std::string::npos,
+                   "a starting bookmark's icon is built in");
+        }
         marks.erase(marks.begin());
         marks.push_back({L"Мой сайт", L"https://example.org/a"});
         Expect(aic::SaveBookmarks(marks), "bookmarks saved");

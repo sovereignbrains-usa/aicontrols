@@ -49,7 +49,7 @@ and cut out of the output. The sidebar groups them: servers, SSH keys, subscript
   A clone lands in `%USERPROFILE%\projects`. The token is the secret `GITHUB`. Claude’s memory is shared by every project.
 - Terminal and browser are the left column, opened from the header next to the sidebar. Terminal: PowerShell, ConPTY, tabs.
   Browser: WebView2, its own profile, not yours. Search is Startpage. It does not open local addresses.
-  Under the address bar, bookmarks for the hosted chats (ChatGPT, Claude, Gemini, Grok, Qwen, DeepSeek, and others). A star in the field adds the page,
+  Under the address bar, bookmarks for the hosted chats (ChatGPT, Claude, Gemini, Grok, Qwen, DeepSeek, and others), Cloudflare, GitHub and Google Drive. A star in the field adds the page,
   right-click reorders or deletes, middle-click opens a new tab. The browser profile keeps the signed-in accounts.
   The sign-ins to Claude, Grok, GitHub and Google Drive and the links of a chat open here too; right-click a link or a tab
   for the system's browser.

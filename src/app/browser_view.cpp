@@ -73,6 +73,14 @@ std::shared_ptr<Gdiplus::Bitmap> DecodeIcon(const std::string& bytes) {
     return icon;
 }
 
+// The icon built in for a bookmark of the starting set (aicontrols.rc, by host); empty for any other site.
+std::string BuiltInIcon(const std::wstring& host) {
+    HRSRC found = FindResourceW(nullptr, host.c_str(), L"FAVICON");
+    HGLOBAL loaded = found == nullptr ? nullptr : LoadResource(nullptr, found);
+    const void* data = loaded == nullptr ? nullptr : LockResource(loaded);
+    return data == nullptr ? std::string{} : std::string(static_cast<const char*>(data), SizeofResource(nullptr, found));
+}
+
 }  // namespace
 
 BrowserView::BrowserView(HWND window, UINT message, std::function<void()> show, std::function<void()> hide)
@@ -1266,7 +1274,7 @@ void BrowserView::OnBarMenu(POINT point) {
         if (onChip) {
             AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
         }
-        AppendMenuW(menu.get(), MF_STRING, kRestore, L"Вернуть закладки облачных ИИ");
+        AppendMenuW(menu.get(), MF_STRING, kRestore, L"Вернуть начальные закладки");
     }
     if (GetMenuItemCount(menu.get()) <= 0) {
         return;
@@ -1448,7 +1456,8 @@ void BrowserView::WatchIcon(ICoreWebView2* view) {
                                 &token);
 }
 
-// A bookmarked site's icon, kept as favicons\<host>.png beside bookmarks.json once the site has been open here.
+// A bookmarked site's icon, kept as favicons\<host>.png beside bookmarks.json once the site has been open here. Not
+// for one with a built-in icon: WebView2 gives 16 pixels, and on a light Windows GitHub's is black, lost on this row.
 void BrowserView::FetchIcon(ICoreWebView2* view) {
     wil::com_ptr<ICoreWebView2_15> fifteen;
     if (view == nullptr || FAILED(view->QueryInterface(IID_PPV_ARGS(fifteen.put())))) {
@@ -1460,7 +1469,8 @@ void BrowserView::FetchIcon(ICoreWebView2* view) {
     }
     const std::wstring host = BookmarkHost(source.get());
     if (host.empty() ||
-        std::ranges::none_of(marks_, [&](const Bookmark& mark) { return BookmarkHost(mark.url) == host; })) {
+        std::ranges::none_of(marks_, [&](const Bookmark& mark) { return BookmarkHost(mark.url) == host; }) ||
+        !BuiltInIcon(host).empty()) {
         return;
     }
     fifteen->GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
@@ -1500,6 +1510,10 @@ Gdiplus::Bitmap* BrowserView::Icon(const std::wstring& host) {
         return found->second.get();
     }
     std::shared_ptr<Gdiplus::Bitmap>& slot = icons_[host];
+    slot = DecodeIcon(BuiltInIcon(host));
+    if (slot) {
+        return slot.get();
+    }
     std::ifstream in(std::filesystem::path(BookmarksFolder()) / L"favicons" / (host + L".png"), std::ios::binary);
     if (in) {
         std::stringstream bytes;

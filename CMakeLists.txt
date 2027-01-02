@@ -104,6 +104,7 @@ foreach(name tools markdown highlight vt_screen pty auth claude_install attachme
   target_link_libraries(aic_${name}_test PRIVATE aic_core)
   add_test(NAME ${name} COMMAND aic_${name}_test)
 endforeach()
+target_compile_definitions(aic_store_test PRIVATE AIC_SOURCE_DIR="${CMAKE_SOURCE_DIR}")  # reads aicontrols.rc
 
 # Probes, run by hand against the real world (see each file's header):
 #   aic_e2e_probe     claude.exe calling our tools (spends a request)
