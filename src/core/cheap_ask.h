@@ -7,7 +7,7 @@
 namespace aic {
 
 // One short answer for the client's own chores (a chat's title, a memory note): no tools, no session left behind,
-// run from a scratch folder under %TEMP%. Grok's fast model first (AskGrok). When it cannot (its balance spent,
+// run from a scratch folder under %TEMP%. Grok first (AskGrok). When it cannot (its balance spent,
 // no grok.exe, an error, no answer), claude.exe's Haiku, as before 0.1.123. After a 401 or 402 Grok is skipped for
 // 30 minutes, after a 429 for 5: else every title would wait for its refusal first. A cancelled call does not
 // fall back.

@@ -232,6 +232,12 @@ long long Number(const Json& object, const char* key) {
     return value.is_number() ? value.get<long long>() : 0;
 }
 
+// What grok.exe asks its models for on its own, beside the turn: a second look at the session's title, a summary of
+// the last turn, a recap. This client has its own titles and shows none of these, and the account pays for them.
+// The first title of a session has no switch (grok 1.0.92, seen in its log 02.01.2027).
+const std::vector<std::pair<std::wstring, std::wstring>> kNoExtras = {
+    {L"GROK_TITLE_REFRESH", L"0"}, {L"GROK_TURN_SUMMARY", L"0"}, {L"GROK_SESSION_RECAP", L"0"}};
+
 }  // namespace
 
 Json GrokModelList(const Json& modelState) {
@@ -315,6 +321,7 @@ void GrokProcess::Start(const ClaudeOptions& options, MessageHandler onMessage, 
     std::vector<std::pair<std::wstring, std::wstring>> overrides = {{L"NO_COLOR", L"1"},
                                                                     {L"GROK_WEB_FETCH", L"1"},
                                                                     {L"GROK_AUTO_COMPACT_THRESHOLD_PERCENT", L"65"}};
+    overrides.insert(overrides.end(), kNoExtras.begin(), kNoExtras.end());
     if (!options.proxy.empty()) {
         overrides.insert(overrides.end(), {{L"HTTPS_PROXY", options.proxy},
                                            {L"HTTP_PROXY", options.proxy},
@@ -1089,9 +1096,9 @@ std::wstring FindGrokExe() {
 
 namespace {
 
-// grok 1.0.92, 24.11.2026: `grok models` lists grok-4.7 (the default), this one, grok-4.6 and grok-4.5.
-// A title and a memory note are one short call; the fast model and low effort keep it cheap.
-constexpr const char* kAskModel = "grok-4.7-build-fast";
+// A title and a memory note are one short call at low effort. Not grok-4.7-build-fast: that one is fast, not
+// cheap. xAI's own model list says "2x the price", and nobody waits for a title.
+constexpr const char* kAskModel = "grok-4.7";
 
 // `--tools` cannot empty the set: a name that is not a tool leaves the others in place. Deny each built-in
 // instead. The id and the name the model is shown differ for five of them; either spelling removes the tool.
@@ -1330,9 +1337,16 @@ GrokAsk AskGrok(const std::string& prompt, std::string_view systemPrompt, int ti
         L" --effort low --max-turns 1 --no-memory --disable-web-search --no-subagents --no-plan --verbatim "
         L"--no-auto-update --session-id " +
         QuoteArg(sessionId) + L" --disallowed-tools " + QuoteArg(ToWide(kNoTools));
-    const CliResult run = RunCli(command, PickProxy(), timeoutSeconds, cancel,
-                                 {}, {{L"NO_COLOR", L"1"}, {L"GROK_DISABLE_AUTOUPDATER", L"1"}, {L"GROK_MEMORY", L"0"}},
-                                 scratch.wstring());
+    // The list of skills goes with every request, and is longer than the request for a title. Without Claude's,
+    // Cursor's and the workflows it is 19 skills instead of 29, ~1.7k tokens less (02.01.2027); the rest are built in.
+    std::vector<std::pair<std::wstring, std::wstring>> overrides = {{L"NO_COLOR", L"1"},
+                                                                    {L"GROK_DISABLE_AUTOUPDATER", L"1"},
+                                                                    {L"GROK_MEMORY", L"0"},
+                                                                    {L"GROK_CLAUDE_SKILLS_ENABLED", L"false"},
+                                                                    {L"GROK_CURSOR_SKILLS_ENABLED", L"false"},
+                                                                    {L"GROK_WORKFLOWS", L"0"}};
+    overrides.insert(overrides.end(), kNoExtras.begin(), kNoExtras.end());
+    const CliResult run = RunCli(command, PickProxy(), timeoutSeconds, cancel, {}, overrides, scratch.wstring());
     fs::remove(promptFile, error);
     fs::remove(systemFile, error);
     const GrokAskJson parsed = ParseGrokAsk(run.output);

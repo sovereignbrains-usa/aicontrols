@@ -155,7 +155,7 @@ std::string GrokTurnFailure(std::string text);
 // %USERPROFILE%\.grok\bin\grok.exe (the installer's place), else PATH; empty if none.
 std::wstring FindGrokExe();
 
-// One headless turn of grok.exe, for a title or a memory note. No tools, no memory, low effort, the fast model.
+// One headless turn of grok.exe, for a title or a memory note. No tools, no memory, low effort.
 // `scratchName` is a single folder under %TEMP%: the call runs there, so it is not a chat of the project, and the
 // session grok.exe writes for that folder is removed. grok.exe missing is "grok.exe not found". The fall back to
 // claude.exe is AskCheap's (core/cheap_ask.h), not this.
