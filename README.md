@@ -49,8 +49,12 @@ and cut out of the output. The sidebar groups them: servers, SSH keys, subscript
   A clone lands in `%USERPROFILE%\projects`. The token is the secret `GITHUB`. Claude’s memory is shared by every project.
 - Terminal and browser are the left column, opened from the header next to the sidebar. Terminal: PowerShell, ConPTY, tabs.
   Browser: WebView2, its own profile, not yours. Search is Startpage. It does not open local addresses.
-  Under the address bar, bookmarks for the hosted chats (ChatGPT, Claude, Gemini, Grok, Qwen, DeepSeek, and others), Cloudflare, GitHub and Google Drive. A star in the field adds the page,
-  right-click reorders or deletes, middle-click opens a new tab. The browser profile keeps the signed-in accounts.
+  A new tab opens the start page: the bookmarks as tiles, and the recent pages.
+  Bookmarks for the hosted chats (ChatGPT, Claude, Gemini, Grok, Qwen, DeepSeek, and others), Cloudflare, GitHub and Google Drive are there from the start, in a row under the address;
+  the star or Ctrl+D adds the page, the mouse drags them into order, right-click renames or deletes, «»» lists those that do not fit.
+  The address bar suggests from the bookmarks and the history, and completes an address. Ctrl+F finds on the page, Ctrl+plus and Ctrl+minus zoom,
+  Ctrl+Shift+T brings a closed tab back. A download starts only after «Сохранить», and the file opens from the strip at the bottom.
+  The browser profile keeps the signed-in accounts; «Выйти со всех сайтов…» in the «⋮» menu wipes sign-ins, cookies, cache and history, for a computer that is not yours.
   The sign-ins to Claude, Grok, GitHub and Google Drive and the links of a chat open here too; right-click a link or a tab
   for the system's browser.
 - The bug at the bottom of the sidebar is the failure journal: red lines from chats, browser and title errors, and crashes Windows recorded.

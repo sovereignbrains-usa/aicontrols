@@ -1711,6 +1711,10 @@ private:
         std::wstring preview;      // the preview tab (one at most, no shell): the HTML file it shows
         bool browser = false;      // a browser tab (no shell). Page 0 is the one the tool drives
         int browserPage = 0;       // which page of the browser this tab shows; the "+" opens 1, 2, ...
+        std::wstring iconKey;      // its site's icon (PageIconKey); empty: none, the name alone
+        std::wstring iconDrawn;    // the one `icon` was made from
+        wil::com_ptr<ID2D1Bitmap> icon;
+        UINT iconGeneration = 0;   // targetGeneration_ it was made on
         std::string server;        // user@host[:port]: the tab runs ssh to it instead of PowerShell
         bool journal = false;      // the failures journal: drawn here, no shell and no page
     };
@@ -1728,6 +1732,7 @@ private:
     void CloseTerminalTab(size_t index);
     void SelectTerminalTab(size_t index);
     std::wstring TabLabel(const TermTab& tab) const;
+    ID2D1Bitmap* TabIcon(TermTab& tab);  // a browser tab's site, 16 DIP; null: it has none
     void PaintTerminal(const Geometry& g);
     void SetTerminalOpen(bool open);
     void SyncTerminalSize();
@@ -3010,7 +3015,25 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
                                [this] { AddBrowserTab(); });
         browserView_->SetPopupHooks([this](int page) { AddPopupTab(page); },
                                     [this](int page) { ClosePopupTab(page); });
-        browserView_->SetTitleHook([this] { Refresh(); });  // the tabs are named after their pages
+        browserView_->SetTabHooks(
+            [this](int page) { ClosePopupTab(page); },
+            [this](int by) {
+                if (tabs_.size() > 1) {
+                    const auto count = static_cast<int>(tabs_.size());
+                    SelectTerminalTab(static_cast<size_t>((static_cast<int>(activeTab_) + by + count) % count));
+                }
+            },
+            [this](const std::wstring& question, const std::wstring& note) {
+                return AskYesNo(hwnd_, question, note, d2d_.get(), dwrite_.get(), fonts_.get(), Dpi());
+            });
+        browserView_->SetTitleHook([this] {  // the tabs are named after their pages and carry their icons
+            for (const auto& tab : tabs_) {
+                if (tab->browser) {
+                    tab->iconKey = browserView_->PageIconKey(tab->browserPage);
+                }
+            }
+            Refresh();
+        });
         SetBrowserPage(browserView_.get());
         SetSignInOpener([hwnd = hwnd_](const std::string& url, const std::string& returnUrl) {
             PostSignIn(hwnd, SignInFor::Drive, url, returnUrl);  // the only one that names no opener of its own
@@ -3591,6 +3614,16 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         const D2D1_POINT_2F at = CursorDip(lParam);
+        if (const Hit hit = HitTest(at.x, at.y);
+            popup_ == Popup::None && (hit.target == Target::TermTab || hit.target == Target::TermTabClose)) {
+            if (!(PreviewOwnsControls() && hit.row == activeTab_)) {  // such a page closes itself
+                CloseTerminalTab(hit.row);
+                if (terminalOpen_) {
+                    SelectTerminalTab(activeTab_);
+                }
+            }
+            return 0;
+        }
         if (popup_ == Popup::None && barDrag_ == Scroller::None && dragging_ == Target::None) {
             if (const Scroller scroller = ScrollerAt(Layout(), at.x, at.y); scroller != Scroller::None) {
                 StartPan(scroller, at);
@@ -4670,7 +4703,8 @@ Geometry ChatWindow::Layout() const {
         std::vector<float> widths;
         float total = 0;
         for (const auto& tab : tabs_) {
-            const float width = std::clamp(TextWidth(TabLabel(*tab), ui_.get()) + 16 + 20, 64.f, 170.f);
+            const float icon = tab->iconKey.empty() ? 0.f : 20.f;
+            const float width = std::clamp(TextWidth(TabLabel(*tab), ui_.get()) + 16 + 20 + icon, 64.f, 170.f + icon);
             widths.push_back(width);
             total += width + 4;
         }
@@ -7493,7 +7527,7 @@ std::wstring ChatWindow::TabLabel(const TermTab& tab) const {
                 return title;
             }
         }
-        return tab.browserPage == 0 ? L"Браузер" : std::format(L"Браузер {}", tab.number);
+        return tab.browserPage == 0 ? L"Браузер" : L"Новая вкладка";
     }
     if (tab.journal) {
         return L"Журнал";
@@ -7952,6 +7986,26 @@ void ChatWindow::ScrollTerminal(long long lines) {
     Refresh();
 }
 
+ID2D1Bitmap* ChatWindow::TabIcon(TermTab& tab) {
+    if (tab.iconKey.empty() || !browserView_) {
+        return nullptr;
+    }
+    if (tab.iconDrawn != tab.iconKey || tab.iconGeneration != targetGeneration_) {
+        tab.icon.reset();
+        tab.iconDrawn = tab.iconKey;
+        tab.iconGeneration = targetGeneration_;
+        const int px = ToPx(16.f);
+        const std::vector<uint8_t> pixels = browserView_->PageIcon(tab.browserPage, px);
+        if (const size_t side = static_cast<size_t>(px); pixels.size() == side * side * 4) {
+            const auto format = D2D1::BitmapProperties(
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), Dpi(), Dpi());
+            target_->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(px), static_cast<UINT32>(px)), pixels.data(),
+                                  static_cast<UINT32>(px) * 4, format, tab.icon.put());
+        }
+    }
+    return tab.icon.get();
+}
+
 void ChatWindow::PaintTerminal(const Geometry& g) {
     if (g.term.right <= g.term.left) {
         return;
@@ -7970,15 +8024,21 @@ void ChatWindow::PaintTerminal(const Geometry& g) {
             Fill(r, 6.f, active ? kRaised : kCard);
         }
         std::wstring label = TabLabel(*tabs_[i]);
-        const float room = r.right - 22 - (r.left + 10);
+        float left = r.left + 10;
+        if (ID2D1Bitmap* icon = TabIcon(*tabs_[i]); icon != nullptr && r.right - r.left >= 48.f) {
+            const float top = std::round((r.top + r.bottom) / 2 - 8.f);
+            target_->DrawBitmap(icon, D2D1::RectF(r.left + 9, top, r.left + 25, top + 16), 1.f,
+                                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            left = r.left + 30;
+        }
+        const float room = r.right - 22 - left;
         if (TextWidth(label, ui_.get()) > room) {  // too long for the tab: cut, with an ellipsis
             while (label.size() > 1 && TextWidth(label + L"…", ui_.get()) > room) {
                 label.pop_back();
             }
             label += L"…";
         }
-        Text(label, ui_.get(), D2D1::RectF(r.left + 10, r.top, r.right - 22, r.bottom),
-             active ? kPrimary : kSecondary);
+        Text(label, ui_.get(), D2D1::RectF(left, r.top, r.right - 22, r.bottom), active ? kPrimary : kSecondary);
         if ((active || hovered) && !(PreviewOwnsControls() && active)) {  // such a page closes itself
             const D2D1_RECT_F x = TabCloseRect(r);
             const D2D1_POINT_2F c{(x.left + x.right) / 2, (x.top + x.bottom) / 2};
@@ -12377,7 +12437,7 @@ void ChatWindow::AttachBrowserTab(int page, bool focusAddress) {
     created->id = ++nextTabId_;
     created->browser = true;
     created->browserPage = page;
-    int number = 2;  // "Браузер" is the tool's tab; the person's own start at 2
+    int number = 2;  // the tool's tab is the first; the person's own start at 2
     while (std::ranges::any_of(tabs_, [&](const auto& other) { return other->browser && other->number == number; })) {
         ++number;
     }
@@ -13339,7 +13399,7 @@ std::wstring ChatWindow::TooltipText() {
     case Target::ConnectAll:
         return L"Claude, Grok и GitHub по очереди, во вкладках браузера этого окна; уже подключённые пропускаются";
     case Target::TermAdd:
-        return Tab() != nullptr && Tab()->browser ? L"Новый браузер" : L"Новый терминал";
+        return Tab() != nullptr && Tab()->browser ? L"Новая вкладка" : L"Новый терминал";
     case Target::TermTabClose:
         return L"Закрыть вкладку";
     case Target::SaveMemoryBtn:

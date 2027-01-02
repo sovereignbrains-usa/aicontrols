@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -17,6 +18,7 @@
 
 #include "core/bookmarks.h"
 #include "core/browser.h"
+#include "core/browser_history.h"
 
 namespace Gdiplus {
 class Bitmap;
@@ -44,10 +46,18 @@ public:
     // UI thread: the window's own menu (its style) and its "another browser tab", for the bookmarks row.
     void SetHooks(std::function<int(HMENU, POINT)> menu, std::function<void()> newTab);
     void SetPopupHooks(std::function<void(int)> opened, std::function<void(int)> closed);
-    // UI thread: `changed` runs when a page's title or address changes (the tabs are named after them).
+    // UI thread: `changed` runs when a page's title, address or icon changes (the tabs are named after them).
     void SetTitleHook(std::function<void()> changed);
+    // UI thread: the browser's keys reach the tabs: `close` the one of this page (Ctrl+W), `step` to the next (+1) or
+    // the previous (-1) one; `confirm` is the client's own yes/no, a question and a note under it.
+    void SetTabHooks(std::function<void(int)> close, std::function<void(int)> step,
+                     std::function<bool(const std::wstring&, const std::wstring&)> confirm);
     // UI thread: what the page in `slot` is called (its title, else its address's host); empty while it has none.
     std::wstring PageTitle(int slot) const;
+    // UI thread: the site's icon for the tab: a key that changes with the picture (empty: none), and the picture, px by
+    // px, premultiplied BGRA.
+    std::wstring PageIconKey(int slot);
+    std::vector<uint8_t> PageIcon(int slot, int px);
     // UI thread: the address the page in `slot` is at; empty for a blank page and for one that is not up yet.
     std::wstring PageAddress(int slot) const;
     // UI thread: the address field, so a person can type where to go. The tool does not call this.
@@ -88,6 +98,7 @@ public:
     bool Close() override;
 
 private:
+    // --- browser_view.cpp: the engine, its pages and the window they stand in ---
     bool Post(std::function<void()> task);
     void Create();  // UI thread
     void Fail(const std::string& why, HRESULT code = S_OK);
@@ -96,60 +107,171 @@ private:
     void EnsureHost();   // the page's own window: the client's Direct2D present paints over child windows
     void ApplyPlace();
     void LayoutPage();
-    void NavigateBar();
     void Go(const std::wstring& url);  // the page on show goes there (or will, once it exists)
     bool MayNavigateTo(const std::string& url) const;  // MayNavigate, and the sign-ins' way back
-    // The bookmarks row under the address, and the star at the address's right end.
-    void LoadMarks();
-    void LayoutBar();
-    int HitBar(POINT point) const;  // a chip's index, or kHit*
-    void SetHot(int hot);
-    void OnBarClick(POINT point, bool middle);
-    void OnBarMenu(POINT point);
-    void ScrollMarks(int pixels);  // the bookmarks row by that many px (positive: further right)
-    void ToggleStar();
-    void OpenMark(size_t index, bool newTab);
-    void SaveMarks();
-    std::wstring ActiveSource() const { return PageAddress(page_); }
-    bool Marked(const std::wstring& source) const;
-    void PaintBar(HDC dc, const RECT& client);
-    void WatchIcon(ICoreWebView2* view);
-    void ReadTitle(ICoreWebView2* view);  // a page's title or address changed: read it once, tell the window
-    static std::wstring TitleOf(ICoreWebView2* view);
-    void FetchIcon(ICoreWebView2* view);
-    Gdiplus::Bitmap* Icon(const std::wstring& host);
-    void InvalidateBar();
-    void PaintChrome(HDC dc, const RECT& client);
-    void ApplyFont();
-    RECT FieldRect(const RECT& client) const;
-    int Dip(int dip) const;
-    float DipF(float dip) const;
-    int BarHeight() const;
-    std::wstring AddressText() const;
-    static std::wstring ResolveAddress(std::wstring text);
     ICoreWebView2* ViewOf(int slot) const;
     ICoreWebView2* ActiveView() const { return ViewOf(page_); }
-    std::wstring& Pending();  // the page on show's
     ICoreWebView2Controller* ActiveController() const;
+    int SlotOf(ICoreWebView2* view) const;  // -1: not one of these
+    std::wstring& Pending();                // the page on show's
+    // A page the engine has just made: its settings, where it may go, and what the bar follows of it.
+    void Adopt(ICoreWebView2Controller* controller, ICoreWebView2* view, ICoreWebView2Environment* opener);
     void WatchAddress(ICoreWebView2* view);
     void Arm(ICoreWebView2* view, ICoreWebView2Environment* opener);
     void CreateExtra(size_t index);
     void OpenPopup(ICoreWebView2NewWindowRequestedEventArgs* args, ICoreWebView2Environment* opener);
     void CloseRequested(ICoreWebView2* view);
+    void ReadTitle(ICoreWebView2* view);  // a page's title or address changed: read it once, tell the window
+    static std::wstring TitleOf(ICoreWebView2* view);
+    void FocusPage();  // the keys go to the page, if they are in the bar now
+    std::wstring ActiveSource() const { return PageAddress(page_); }
+    std::wstring ShownUrl() const;  // what the field says: where the person sent the page, until it is there
     static LRESULT CALLBACK HostProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+
+    // --- browser_chrome.cpp: the bar, the bookmarks, the start page ---
+    // What the pointer may be over; `index` says which bookmark, recent page or download.
+    enum class Part {
+        None, Back, Forward, Reload, Home, Field, Zoom, Star, More, Rest, Mark, Tile, Visit, VisitRemove,
+        ShelfYes, ShelfNo, ShelfOpen, ShelfFolder, ShelfClose,
+    };
+    struct Hit {
+        Part part = Part::None;
+        size_t index = 0;
+        bool operator==(const Hit&) const = default;
+    };
+    struct SiteIcon {
+        std::shared_ptr<Gdiplus::Bitmap> image;  // empty: looked, none
+        bool dark = false;                       // lost on the dark ground: it gets a light plate
+        int serial = 0;
+    };
+    int Dip(int dip) const;
+    float DipF(float dip) const;
+    int TopHeight() const;  // the address row and the bookmarks row
+    int BarHeight() const;  // and the downloads under them: the page starts here
+    RECT FieldRect(const RECT& client) const;
+    RECT StripRect(const RECT& client) const;  // the loading line, the bookmarks' lower edge
+    void ApplyFont();
+    void LoadMarks();
+    void SaveMarks();
+    void LayoutBar();
+    void LayoutStart();
+    bool StartShown() const;  // a blank page of the person's: the bookmarks and the recent pages stand in its place
+    bool MarksShown() const { return !marks_.empty() && !StartShown(); }  // the row; the start page has them itself
+    Hit HitAt(POINT point) const;
+    RECT RectOf(Hit hit) const;
+    void SetHot(Hit hot);
+    void OnPress(POINT point, bool middle);
+    void OnMove(POINT point, bool held);
+    void OnRelease(POINT point, bool middle);
+    void OnMenu(POINT point);
+    void OnWheel(POINT point, int delta, bool sideways);
+    bool OnHostKey(UINT message, WPARAM key);
+    void DragMark(POINT point);
+    void ScrollMarks(int pixels);  // the bookmarks row by that many px (positive: further right)
+    void ToggleStar();
+    void OpenUrl(const std::wstring& url, bool newTab);
+    void MarkMenu(size_t index, POINT screen, RECT nameBox);
+    void VisitMenu(size_t index, POINT screen);
+    void MoreMenu();
+    void RestMenu();
+    bool Marked(const std::wstring& source) const;
+    void BeginRename(size_t index, RECT box);
+    void EndRename(bool keep);
+    void Act(Part part);  // a button of the bar
+    bool Shortcut(UINT key, bool control, bool shift, bool alt, bool fromPage);  // true: one of the browser's own
+    void Zoom(int step);  // +1, -1; 0 is 100 %
+    double ZoomNow() const;
+    void FindOnPage();
+    void GoHome();
+    void Reopen();
+    void CopyAddress();
+    void ClearEverything();
+    void Changed();  // another page is on show, or it is at another address: the field and the layout follow
+    void TickLoading();
+    void InvalidateBar();
+    void PaintHost(HDC dc, const RECT& client, const RECT& dirty);
+    void PaintChrome(HDC dc, const RECT& client);
+    void PaintMarks(HDC dc);
+    void PaintStart(HDC dc, const RECT& client);
+    void PaintSite(HDC dc, const RECT& box, const std::wstring& host, const std::wstring& name, HFONT letter);
+    void PaintStrip(HDC dc, const RECT& client);
+    void UpdateTip();
+    std::wstring TipFor(Hit hit) const;
+    void WatchIcon(ICoreWebView2* view);
+    void FetchIcon(ICoreWebView2* view);
+    const SiteIcon& Icon(const std::wstring& host);
+    bool KeepsIcon(const std::wstring& host) const;  // bookmarked or in the history: its icon stays on the disk
+    void PruneIcons();                               // the history is gone: so are its sites' icons
+    static LRESULT CALLBACK RenameProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR self);
+
+    // --- browser_panels.cpp: the address being typed and what it offers, the history, the downloads ---
+    struct Download {
+        enum class State { Ask, Busy, Done, Failed, Note };
+        size_t id = 0;  // its buttons' Hit::index: a row may go while another's button is held
+        int slot = 0;
+        State state = State::Ask;
+        std::wstring name, path, from;
+        int64_t got = 0;
+        int64_t total = -1;
+        bool runs = false;  // a program or a script: it is not opened from here
+        wil::com_ptr<ICoreWebView2DownloadStartingEventArgs> args;
+        wil::com_ptr<ICoreWebView2Deferral> deferral;
+        wil::com_ptr<ICoreWebView2DownloadOperation> operation;
+    };
+    struct ShelfButton {
+        RECT rect{};
+        Hit hit;
+        std::wstring label;  // empty: a cross
+        bool main = false;
+    };
+    void EnterAddress();    // the field takes the keys, the whole address in it selected
+    void LeaveAddress();    // back to showing where the page is
+    void SettleAddress();   // the keys went elsewhere: what was typed stays, an untouched address is painted again
+    void SyncAddress();     // the edit is there while it is used, or while there is no address to paint
+    void SetAddressText(const std::wstring& text, bool typed);
+    std::wstring AddressText() const;
+    void OnTyped();
+    void SubmitAddress();
+    bool AddressKey(WPARAM key);
+    void ShowSuggestions();
+    void CloseSuggestions();
+    void MoveSuggestion(int by);
+    void PaintSuggestions(HDC dc, const RECT& client);
+    void RecordVisit(int slot);
+    void HistoryChanged();
+    void SaveHistoryNow();
+    void OnDownload(ICoreWebView2* sender, ICoreWebView2DownloadStartingEventArgs* args);
+    void AnswerDownload(size_t id, bool yes);
+    void WatchDownload(size_t id);
+    void ReadDownload(size_t id);  // how far it is, or how it ended
+    void DropDownload(size_t id);
+    void DropQuestions(int slot);  // the page is going (-1: every page): what it asked to save is not saved
+    void ShelfNote(const std::wstring& text);
+    void ShelfAct(Hit hit);
+    void ShelfChanged();
+    void LayoutShelf();
+    void PaintShelf(HDC dc, const RECT& client);
     static LRESULT CALLBACK EditProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR self);
+    void EditMenu(POINT screen);
+    Download* FindDownload(size_t id);
+    static LRESULT CALLBACK SuggestProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 
     HWND window_;
     HWND host_ = nullptr;  // owned popup, over the column; the WebView is its child
     HWND edit_ = nullptr;  // the address, at the top of host_
     HFONT font_ = nullptr;
+    HFONT boldFont_ = nullptr;   // a downloaded file's name, a button's
     HFONT chipFont_ = nullptr;   // the bookmarks' names
     HFONT monoFont_ = nullptr;   // the letter of a bookmark whose site has not shown its icon yet
+    HFONT tileFont_ = nullptr;   // the same letter on the start page
     HBRUSH field_ = nullptr;
     HBRUSH ground_ = nullptr;
     RECT bounds_{};  // client coordinates of window_, the last place asked for
     bool placeVisible_ = false;
     bool focusBar_ = false;
+    bool focusPage_ = false;   // the page takes the keys once it has something to show
+    bool toolDrives_ = false;  // the agent works on the tool's page: no start page over it, nothing of it is remembered
+    int startSeen_ = -1;       // the slot whose start page is on the screen: it stays there until the page comes
     UINT message_;
     std::function<void()> show_;
     std::function<void()> hide_;
@@ -157,11 +279,13 @@ private:
     std::function<void()> newTab_;
     std::function<void(int)> popupOpened_;  // a page opened a window (a sign-in): its slot, already a tab to show
     std::function<void(int)> popupClosed_;  // that window asked to close itself (window.close)
-    std::function<void()> titleChanged_;    // a page's title or address changed
+    std::function<void()> titleChanged_;    // a page's title, address or icon changed
+    std::function<void(int)> closeTab_;
+    std::function<void(int)> stepTab_;
+    std::function<bool(const std::wstring&, const std::wstring&)> confirm_;
     std::map<ICoreWebView2*, std::wstring> titles_;  // what each page is called, by view (UI thread)
 
-    // UI thread only: the bookmarks row.
-    static constexpr int kHitNone = -1, kHitStar = -2, kHitBack = -4;
+    // UI thread only: the bar.
     struct Chip {
         RECT rect{};
         size_t index = 0;
@@ -172,11 +296,50 @@ private:
     RECT markView_{};                  // where the chips show; they are cut at its edges
     int markScroll_ = 0;               // px the row is scrolled left (the wheel over it)
     int markMax_ = 0;                  // the most it scrolls: what does not fit
-    RECT star_{};
-    RECT back_{};                      // the "back" arrow, left of the address
-    int hot_ = kHitNone;
+    RECT rest_{};                      // the button that lists what does not fit
+    RECT back_{}, forward_{}, reload_{}, home_{}, more_{};  // empty: no room for it
+    RECT star_{}, zoom_{};             // in the field's right end
+    Hit hot_, pressed_;
+    POINT pressAt_{};
+    bool dragging_ = false;            // a bookmark is being moved along the row
+    bool dragged_ = false;             // and it has changed its place
     bool tracking_ = false;
-    std::map<std::wstring, std::shared_ptr<Gdiplus::Bitmap>> icons_;  // by host; empty: looked, none
+    HWND tip_ = nullptr;
+    std::wstring tipText_;
+    HWND rename_ = nullptr;            // a bookmark's name being edited, over the name itself
+    size_t renameIndex_ = 0;
+    std::map<std::wstring, SiteIcon> icons_;  // by host
+    int iconSerial_ = 0;
+
+    // The start page.
+    struct Cell {
+        RECT rect{};
+        RECT aside{};  // a recent page's cross
+        size_t index = 0;
+    };
+    std::vector<Cell> tiles_;
+    std::vector<Cell> recent_;
+    RECT recentTitle_{};
+    int startScroll_ = 0;
+    int startMax_ = 0;
+
+    // The address and what it offers.
+    bool editing_ = false;   // the field is an edit now; else the address is painted in it
+    bool quiet_ = false;     // the text is being set from here, not typed
+    bool erased_ = false;    // the last key took letters away: nothing is completed
+    std::wstring typed_;     // what the person typed, without the completion
+    HWND suggest_ = nullptr;
+    std::vector<Suggestion> rows_;
+    int row_ = 0;
+    int rowHot_ = -1;        // the one under the pointer; Enter does not take it
+    std::vector<Visit> visits_;
+    bool visitsChanged_ = false;
+    std::vector<std::wstring> closed_;  // the addresses of the tabs put away, the last one at the end
+
+    std::vector<Download> downloads_;
+    std::vector<ShelfButton> shelf_;
+    size_t nextDownload_ = 0;
+
     std::atomic<bool> shown_{false};
     std::atomic<bool> shutdown_{false};
 
@@ -195,6 +358,19 @@ private:
         std::wstring pending;  // where it goes once it is up
     };
     std::vector<ExtraPage> extras_;
+    // What the bar knows of each page, by slot.
+    struct Live {
+        bool popup = false;     // a window a page opened: no start page over it, however blank
+        bool personal = false;  // on the person's profile: it goes into the history
+        bool bare = false;      // sent somewhere before its start page was ever seen: none flashes up on the way
+        bool loading = false;
+        bool failed = false;
+        UINT64 navigation = 0;
+        ULONGLONG since = 0;    // when the loading began, and when it ended
+        ULONGLONG until = 0;
+        std::wstring target;    // where the person sent it, until it gets there
+    };
+    std::map<int, Live> live_;
     int page_ = 0;             // which page the column is showing
     std::wstring pending_;     // the tool's page: typed before it existed
     std::vector<std::string> signInReturns_;  // the sign-ins' ways back (AllowReturn); empty when none waits
@@ -209,5 +385,8 @@ private:
     std::string userFailure_;      // why the person's tabs could not start
     std::map<std::string, int> events_;
 };
+
+// The timers of host_: the loading line's steps, the history's saving, a note's end.
+inline constexpr UINT_PTR kBrowserLoadTimer = 1, kBrowserHistoryTimer = 2, kBrowserNoteTimer = 3;
 
 }  // namespace aic

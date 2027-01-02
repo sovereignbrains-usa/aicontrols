@@ -1,32 +1,25 @@
+// The browser tab's engine: the two profiles, the pages and the window they stand in. What is drawn around the pages
+// is in browser_chrome.cpp (the bar, the start page, the menus) and browser_panels.cpp (the address being typed, the
+// history, the downloads).
 #include "app/browser_view.h"
 
+#include "app/browser_paint.h"
+
 #include <commctrl.h>
-#include <objidl.h>
 #include <shlwapi.h>
-#include <windowsx.h>
 #include <uxtheme.h>
+#include <windowsx.h>
 #include <wrl/event.h>
-
-#include <algorithm>
-namespace Gdiplus {
-using std::min;
-using std::max;
-}
-#include <gdiplus.h>
-
-#pragma comment(lib, "gdiplus.lib")
 
 #include <wil/resource.h>
 
+#include <algorithm>
 #include <chrono>
-#include <cmath>
-#include <cwctype>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <memory>
-#include <sstream>
 
+#pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "uxtheme.lib")
 #pragma comment(lib, "shlwapi.lib")
 
@@ -47,38 +40,15 @@ bool MayNavigate(const std::string& url) {
     return (url.starts_with("http://") || url.starts_with("https://")) && !LocalBrowserAddress(url);
 }
 
-// A site's icon (PNG, ICO, whatever GDI+ reads) as a 32-pixel square of its own; nothing if it does not decode.
-std::shared_ptr<Gdiplus::Bitmap> DecodeIcon(const std::string& bytes) {
-    if (bytes.empty() || bytes.size() > (1u << 20)) {
-        return {};
+// The addresses of the tabs put away, for "Вернуть закрытую вкладку": the last twenty.
+void KeepClosed(std::vector<std::wstring>& closed, std::wstring url) {
+    if (url.empty()) {
+        return;
     }
-    wil::com_ptr<IStream> stream;
-    stream.attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(bytes.data()), static_cast<UINT>(bytes.size())));
-    if (!stream) {
-        return {};
+    closed.push_back(std::move(url));
+    if (closed.size() > 20) {
+        closed.erase(closed.begin());
     }
-    std::unique_ptr<Gdiplus::Bitmap> source(Gdiplus::Bitmap::FromStream(stream.get()));
-    if (!source || source->GetLastStatus() != Gdiplus::Ok || source->GetWidth() == 0 || source->GetHeight() == 0) {
-        return {};
-    }
-    auto icon = std::make_shared<Gdiplus::Bitmap>(32, 32, PixelFormat32bppPARGB);
-    if (icon->GetLastStatus() != Gdiplus::Ok) {
-        return {};
-    }
-    Gdiplus::Graphics canvas(icon.get());
-    canvas.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-    canvas.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-    canvas.Clear(Gdiplus::Color(0, 0, 0, 0));
-    canvas.DrawImage(source.get(), 0, 0, 32, 32);
-    return icon;
-}
-
-// The icon built in for a bookmark of the starting set (aicontrols.rc, by host); empty for any other site.
-std::string BuiltInIcon(const std::wstring& host) {
-    HRSRC found = FindResourceW(nullptr, host.c_str(), L"FAVICON");
-    HGLOBAL loaded = found == nullptr ? nullptr : LoadResource(nullptr, found);
-    const void* data = loaded == nullptr ? nullptr : LockResource(loaded);
-    return data == nullptr ? std::string{} : std::string(static_cast<const char*>(data), SizeofResource(nullptr, found));
 }
 
 }  // namespace
@@ -124,31 +94,6 @@ void BrowserView::Fail(const std::string& why, HRESULT code) {
     }
 }
 
-int BrowserView::Dip(int dip) const {
-    const HWND dpiWindow = host_ != nullptr ? host_ : window_;
-    const UINT dpi = dpiWindow != nullptr ? GetDpiForWindow(dpiWindow) : 96;
-    return MulDiv(dip, static_cast<int>(dpi), 96);
-}
-
-float BrowserView::DipF(float dip) const {
-    const HWND dpiWindow = host_ != nullptr ? host_ : window_;
-    const UINT dpi = dpiWindow != nullptr ? GetDpiForWindow(dpiWindow) : 96;
-    return dip * static_cast<float>(dpi) / 96.f;
-}
-
-int BrowserView::BarHeight() const {
-    return Dip(48) + (marks_.empty() ? 0 : Dip(28));  // the bookmarks row, while there is one
-}
-
-RECT BrowserView::FieldRect(const RECT& client) const {
-    const int bar = Dip(48);  // the address row only: the bookmarks row hangs under it
-    const int marginX = Dip(12) + Dip(32);  // the back arrow stands left of the pill
-    const int fieldH = Dip(32);
-    const int top = std::max(0, (bar - fieldH) / 2);
-    const int right = std::max(marginX + Dip(64), static_cast<int>(client.right) - Dip(12));
-    return RECT{marginX, top, right, top + fieldH};
-}
-
 void BrowserView::EnsureHost() {
     if (host_ != nullptr || window_ == nullptr) {
         return;
@@ -178,7 +123,7 @@ void BrowserView::EnsureHost() {
     }
     field_ = CreateSolidBrush(RGB(0x23, 0x23, 0x27));
     ground_ = CreateSolidBrush(RGB(0x12, 0x12, 0x13));
-    edit_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_LEFT, 0, 0, 0, 0, host_,
+    edit_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL | ES_LEFT, 0, 0, 0, 0, host_,
                             reinterpret_cast<HMENU>(1), GetModuleHandleW(nullptr), nullptr);
     if (edit_ != nullptr) {
         // Themed edits ignore WM_CTLCOLOREDIT and stay white. No theme: the dark field and the cue show.
@@ -186,50 +131,33 @@ void BrowserView::EnsureHost() {
         ApplyFont();
         SendMessageW(edit_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(Dip(2), Dip(6)));
         // FALSE: the cue hides once the field has the caret. Drawn together, the two sat on each other.
-        SendMessageW(edit_, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"Поиск или адрес"));
+        SendMessageW(edit_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Поиск или адрес"));
         SetWindowSubclass(edit_, EditProc, 1, reinterpret_cast<DWORD_PTR>(this));
     }
     LoadMarks();
-}
-
-void BrowserView::ApplyFont() {
-    if (font_ != nullptr) {
-        DeleteObject(font_);
-        font_ = nullptr;
-    }
-    font_ = CreateFontW(-Dip(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Geist");
-    if (edit_ != nullptr && font_ != nullptr) {
-        SendMessageW(edit_, WM_SETFONT, reinterpret_cast<WPARAM>(font_), TRUE);
-    }
-    for (HFONT* made : {&chipFont_, &monoFont_}) {
-        if (*made != nullptr) {
-            DeleteObject(*made);
-        }
-    }
-    chipFont_ = CreateFontW(-Dip(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Geist");
-    monoFont_ = CreateFontW(-Dip(9), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Geist");
 }
 
 void BrowserView::LayoutPage() {
     if (host_ == nullptr) {
         return;
     }
+    LayoutBar();
+    LayoutStart();
+    SyncAddress();
+    if (startSeen_ == page_ && !StartShown()) {
+        startSeen_ = -1;
+    }
     RECT client{};
     GetClientRect(host_, &client);
-    const int width = client.right;
-    const int height = client.bottom;
-    LayoutBar();
     const int bar = BarHeight();
     if (edit_ != nullptr) {
         const RECT field = FieldRect(client);
         const int left = static_cast<int>(field.left) + Dip(30);
-        const int fieldRight = static_cast<int>(field.right);
-        const int fieldTop = static_cast<int>(field.top);
-        const int fieldBottom = static_cast<int>(field.bottom);
-        const int right = (std::max)(left, fieldRight - Dip(34));  // the star sits in the field's right end
+        // The zoom and the star sit in the field's right end.
+        const int end = static_cast<int>(!IsRectEmpty(&zoom_)   ? zoom_.left
+                                         : !IsRectEmpty(&star_) ? star_.left
+                                                                : field.right - Dip(6));
+        const int right = (std::max)(left, end - Dip(4));
         // A single-line edit pins its caret to the top of the window, so the window is the font's
         // line and sits in the middle of the pill. Geist at 13 DIP is 17 px; the old window was the
         // pill minus 8 DIP (24 px) and the bar stood against the top.
@@ -245,18 +173,18 @@ void BrowserView::LayoutPage() {
                 ReleaseDC(edit_, dc);
             }
         }
-        const int room = fieldBottom - fieldTop;
+        const int room = static_cast<int>(field.bottom - field.top);
         const int editH = (std::min)((std::max)(line, 1), (std::max)(room, 1));
-        const int top = fieldTop + (std::max)(0, (room - editH) / 2);
+        const int top = static_cast<int>(field.top) + (std::max)(0, (room - editH) / 2);
         SetWindowPos(edit_, nullptr, left, top, right - left, editH, SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    const auto place = [&](ICoreWebView2Controller* controller, bool visible) {
+    const bool start = StartShown();  // painted on the host itself: the blank page would cover it
+    const auto place = [&](ICoreWebView2Controller* controller, bool active) {
         if (controller == nullptr) {
             return;
         }
-        const RECT page{0, bar, width, std::max(bar, height)};
-        controller->put_Bounds(page);
-        controller->put_IsVisible(visible && placeVisible_ ? TRUE : FALSE);
+        controller->put_Bounds(RECT{0, bar, client.right, (std::max)(static_cast<LONG>(bar), client.bottom)});
+        controller->put_IsVisible(active && placeVisible_ && !start ? TRUE : FALSE);
         controller->NotifyParentWindowPositionChanged();
     };
     place(controller_.get(), page_ == 0);
@@ -267,11 +195,17 @@ void BrowserView::LayoutPage() {
 
 void BrowserView::ApplyPlace() {
     if (!placeVisible_ || window_ == nullptr || IsIconic(window_) || !IsWindowVisible(window_)) {
+        CloseSuggestions();
         if (host_ != nullptr) {
             ShowWindow(host_, SW_HIDE);
         }
         if (controller_) {
             controller_->put_IsVisible(FALSE);
+        }
+        for (ExtraPage& page : extras_) {
+            if (page.controller) {
+                page.controller->put_IsVisible(FALSE);
+            }
         }
         return;
     }
@@ -284,6 +218,7 @@ void BrowserView::ApplyPlace() {
     const int width = std::max(0L, bounds_.right - bounds_.left);
     const int height = std::max(0L, bounds_.bottom - bounds_.top);
     if (width <= 0 || height <= 0) {
+        CloseSuggestions();
         ShowWindow(host_, SW_HIDE);
         return;
     }
@@ -292,10 +227,12 @@ void BrowserView::ApplyPlace() {
     const bool moved = !IsWindowVisible(host_) || now.left != origin.x || now.top != origin.y ||
                        now.right - now.left != width || now.bottom - now.top != height;
     if (moved) {
+        CloseSuggestions();  // it stands under the field, in a window of its own
         // Above the owner while this app is in front. A move while another app is in front stays put,
         // so the page does not climb over it.
         const HWND foreground = GetForegroundWindow();
-        const bool front = foreground == window_ || foreground == host_ || foreground == edit_;
+        const bool front = foreground == window_ || foreground == host_ || foreground == edit_ ||
+                           (suggest_ != nullptr && foreground == suggest_);
         SetWindowPos(host_, front ? HWND_TOP : HWND_NOTOPMOST, origin.x, origin.y, width, height,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW | (front ? 0 : SWP_NOZORDER));
         LayoutPage();
@@ -303,54 +240,10 @@ void BrowserView::ApplyPlace() {
     }
 }
 
-std::wstring BrowserView::AddressText() const {
-    if (edit_ == nullptr) {
-        return {};
-    }
-    std::wstring text(static_cast<size_t>(GetWindowTextLengthW(edit_)) + 1, L'\0');
-    GetWindowTextW(edit_, text.data(), static_cast<int>(text.size()));
-    text.resize(wcslen(text.c_str()));
-    const size_t first = text.find_first_not_of(L" \t");
-    const size_t last = text.find_last_not_of(L" \t");
-    if (first == std::wstring::npos) {
-        return {};
-    }
-    return text.substr(first, last - first + 1);
-}
-
-std::wstring BrowserView::ResolveAddress(std::wstring text) {
-    const bool hasScheme = text.find(L"://") != std::wstring::npos;
-    const bool likeUrl = hasScheme || (text.find(L' ') == std::wstring::npos && text.find(L'.') != std::wstring::npos);
-    if (!likeUrl) {
-        std::wstring query;
-        for (const unsigned char byte : ToUtf8(text)) {
-            if ((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') ||
-                byte == '-' || byte == '_' || byte == '.' || byte == '~') {
-                query.push_back(static_cast<wchar_t>(byte));
-            } else {
-                query += std::format(L"%{:02X}", byte);
-            }
-        }
-        return L"https://www.startpage.com/sp/search?query=" + query;  // his choice (03.11.2026): Startpage, not Yandex
-    }
-    if (!hasScheme) {
-        text = L"https://" + text;
-    }
-    return text;
-}
-
-void BrowserView::NavigateBar() {
-    if (edit_ == nullptr) {
-        return;
-    }
-    std::wstring text = AddressText();
-    if (text.empty()) {
-        return;
-    }
-    Go(ResolveAddress(std::move(text)));
-}
-
 void BrowserView::Navigate(const std::wstring& url) {
+    if (GetFocus() == window_ && host_ != nullptr && IsWindowVisible(host_)) {
+        SetFocus(host_);  // the page takes the keys from here once it comes; from the message field it does not
+    }
     Go(url);
 }
 
@@ -387,144 +280,208 @@ std::wstring& BrowserView::Pending() {
     return page_ > 0 && index < extras_.size() ? extras_[index].pending : pending_;
 }
 
-void BrowserView::Go(const std::wstring& url) {
-    if (edit_ != nullptr && GetFocus() != edit_) {
-        SetWindowTextW(edit_, url.c_str());
+void BrowserView::Go(const std::wstring& address) {
+    const std::wstring url = address;  // the caller's may be one of the lists below
+    if (url.empty()) {
+        return;
     }
-    if (ICoreWebView2* view = ActiveView()) {
-        view->Navigate(url.c_str());
-        Pending().clear();
-        if (ICoreWebView2Controller* controller = ActiveController()) {
-            controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-        }
-    } else {
-        if (edit_ != nullptr) {
-            SetWindowTextW(edit_, url.c_str());
-        }
+    focusBar_ = false;
+    if (page_ == 0) {
+        toolDrives_ = false;
+    }
+    Live& live = live_[page_];
+    live.failed = false;
+    live.bare = startSeen_ != page_;
+    live.target = url;
+    LeaveAddress();
+    ICoreWebView2* view = ActiveView();
+    if (view == nullptr) {
         Pending() = url;  // the page is still starting: it opens this once it exists
+        focusPage_ = true;
+    } else {
+        Pending().clear();
+        if (FAILED(view->Navigate(url.c_str()))) {  // not an address at all: it goes back into the field
+            live_[page_].target.clear();
+            Changed();
+            EnterAddress();
+            SetAddressText(url, true);
+            return;
+        }
+        if (PageAddress(page_).empty()) {
+            focusPage_ = true;  // hidden under the start page for now: it cannot take the keys yet
+        } else {
+            FocusPage();
+        }
     }
-    InvalidateBar();
+    Changed();
 }
 
 void BrowserView::FocusAddress() {
     focusBar_ = true;
     Post([this] {
+        if (!focusBar_) {
+            return;  // the page was sent somewhere meanwhile
+        }
         EnsureHost();
-        if (edit_ != nullptr) {
-            SetFocus(edit_);
+        EnterAddress();
+        if (!creating_) {
+            focusBar_ = false;
         }
     });
 }
 
+void BrowserView::FocusPage() {
+    focusPage_ = false;
+    const HWND focus = GetFocus();
+    if (host_ == nullptr || (focus != host_ && focus != edit_) || StartShown()) {
+        return;
+    }
+    if (ICoreWebView2Controller* controller = ActiveController()) {
+        controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    }
+}
+
+std::wstring BrowserView::ShownUrl() const {
+    if (const auto live = live_.find(page_); live != live_.end() && !live->second.target.empty()) {
+        return live->second.target;
+    }
+    if (page_ <= 0) {
+        if (!pending_.empty()) {
+            return pending_;
+        }
+    } else if (const size_t index = static_cast<size_t>(page_ - 1); index < extras_.size() && !extras_[index].pending.empty()) {
+        return extras_[index].pending;
+    }
+    return PageAddress(page_);
+}
+
+int BrowserView::SlotOf(ICoreWebView2* view) const {
+    if (view == nullptr) {
+        return -1;
+    }
+    if (view == view_.get()) {
+        return 0;
+    }
+    for (size_t i = 0; i < extras_.size(); ++i) {
+        if (extras_[i].view.get() == view) {
+            return static_cast<int>(i) + 1;
+        }
+    }
+    return -1;
+}
+
 LRESULT CALLBACK BrowserView::HostProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     auto* self = reinterpret_cast<BrowserView*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    if (message == WM_CTLCOLOREDIT && self != nullptr && self->field_ != nullptr) {
-        const auto dc = reinterpret_cast<HDC>(wParam);
-        SetTextColor(dc, RGB(0xf2, 0xf4, 0xf8));
-        SetBkColor(dc, RGB(0x23, 0x23, 0x27));  // the pill's own colour (PaintChrome), or the edit shows as a darker slab
-        return reinterpret_cast<LRESULT>(self->field_);
+    if (self == nullptr) {
+        return DefWindowProcW(hwnd, message, wParam, lParam);
     }
-    if (message == WM_ERASEBKGND && self != nullptr && self->ground_ != nullptr) {
-        RECT client{};
-        GetClientRect(hwnd, &client);
-        FillRect(reinterpret_cast<HDC>(wParam), &client, self->ground_);
-        return 1;
-    }
-    if (message == WM_PAINT && self != nullptr) {
+    const POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+    switch (message) {
+    case WM_CTLCOLOREDIT:
+        if (self->field_ != nullptr) {
+            const auto dc = reinterpret_cast<HDC>(wParam);
+            SetTextColor(dc, RGB(0xf2, 0xf4, 0xf8));
+            SetBkColor(dc, RGB(0x23, 0x23, 0x27));  // the pill's own colour (PaintChrome), or the edit shows as a darker slab
+            return reinterpret_cast<LRESULT>(self->field_);
+        }
+        break;
+    case WM_ERASEBKGND:
+        return 1;  // PaintHost covers all of it
+    case WM_PAINT: {
         PAINTSTRUCT paint{};
         const HDC dc = BeginPaint(hwnd, &paint);
         RECT client{};
         GetClientRect(hwnd, &client);
-        if (self->ground_ != nullptr) {
-            const RECT below{0, self->BarHeight(), client.right, client.bottom};
-            FillRect(dc, &below, self->ground_);
-        }
-        self->PaintBar(dc, client);
-        const Status status = self->State();
-        if (!status.ready || !status.failure.empty()) {
-            client.top = self->BarHeight() + 16;
-            client.left += 16;
-            client.right -= 16;
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, status.failure.empty() ? RGB(0x9c, 0x9e, 0xa4) : RGB(0xf0, 0x60, 0x60));
-            if (self->font_ != nullptr) {
-                SelectObject(dc, self->font_);
-            }
-            const std::wstring note = status.failure.empty() ? L"Запускаю браузер…" : ToWide(status.failure);
-            DrawTextW(dc, note.c_str(), -1, &client, DT_LEFT | DT_WORDBREAK);
-        }
+        self->PaintHost(dc, client, paint.rcPaint);
         EndPaint(hwnd, &paint);
         return 0;
     }
-    if ((message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL) && self != nullptr && self->markMax_ > 0) {
-        POINT at{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};  // a wheel's point is the screen's
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL: {
+        POINT at = point;  // a wheel's point is the screen's
         ScreenToClient(hwnd, &at);
-        if (at.y < self->BarHeight()) {  // over the bookmarks row: it scrolls sideways, the wheel up goes back
-            const int step = MulDiv(GET_WHEEL_DELTA_WPARAM(wParam), self->Dip(80), WHEEL_DELTA);
-            self->ScrollMarks(message == WM_MOUSEHWHEEL ? step : -step);
-            self->SetHot(self->HitBar(at));
-            return 0;
-        }
-    }
-    if (self != nullptr) {
-        const POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-        switch (message) {
-        case WM_MOUSEMOVE:
-            self->SetHot(self->HitBar(point));
-            return 0;
-        case WM_MOUSELEAVE:
-            self->tracking_ = false;
-            self->SetHot(kHitNone);
-            return 0;
-        case WM_LBUTTONUP:
-            self->OnBarClick(point, false);
-            return 0;
-        case WM_MBUTTONUP:
-            self->OnBarClick(point, true);
-            return 0;
-        case WM_RBUTTONUP:
-            self->OnBarMenu(point);
-            return 0;
-        case WM_SETCURSOR:
-            if (LOWORD(lParam) == HTCLIENT) {
-                POINT cursor{};
-                GetCursorPos(&cursor);
-                ScreenToClient(hwnd, &cursor);
-                if (self->HitBar(cursor) != kHitNone) {
-                    SetCursor(LoadCursorW(nullptr, IDC_HAND));
-                    return TRUE;
-                }
-            }
-            break;
-        default:
-            break;
-        }
-    }
-    if (message == WM_DPICHANGED && self != nullptr) {
-        self->ApplyFont();
-        self->LayoutPage();
-        InvalidateRect(hwnd, nullptr, FALSE);
+        self->OnWheel(at, GET_WHEEL_DELTA_WPARAM(wParam), message == WM_MOUSEHWHEEL);
         return 0;
+    }
+    case WM_LBUTTONDOWN:
+    case WM_MBUTTONDOWN:
+        self->OnPress(point, message == WM_MBUTTONDOWN);
+        if (GetFocus() == self->edit_ && self->HitAt(point).part != Part::Field) {
+            SetFocus(hwnd);  // a click past the field is done with it
+        }
+        return 0;
+    case WM_MOUSEMOVE:
+        self->OnMove(point, (wParam & MK_LBUTTON) != 0);
+        return 0;
+    case WM_MOUSELEAVE:
+        self->tracking_ = false;
+        self->SetHot({});
+        return 0;
+    case WM_LBUTTONUP:
+    case WM_MBUTTONUP:
+        self->OnRelease(point, message == WM_MBUTTONUP);
+        return 0;
+    case WM_RBUTTONUP:
+        self->OnMenu(point);
+        return 0;
+    case WM_CAPTURECHANGED:
+        self->pressed_ = {};
+        self->dragging_ = false;
+        if (std::exchange(self->dragged_, false)) {
+            self->SaveMarks();
+        }
+        return 0;
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+    case WM_CHAR:
+        if (self->OnHostKey(message, wParam)) {
+            return 0;
+        }
+        break;
+    case WM_SYSCHAR:
+        return 0;  // no menu here to beep about it
+    case WM_COMMAND:
+        if (LOWORD(wParam) == 1 && HIWORD(wParam) == EN_CHANGE) {
+            self->OnTyped();
+            return 0;
+        }
+        break;
+    case WM_TIMER:
+        if (wParam == kBrowserLoadTimer) {
+            self->TickLoading();
+        } else if (wParam == kBrowserHistoryTimer) {
+            self->SaveHistoryNow();
+        } else if (wParam == kBrowserNoteTimer) {
+            KillTimer(hwnd, kBrowserNoteTimer);
+            std::erase_if(self->downloads_, [](const Download& item) { return item.state == Download::State::Note; });
+            self->ShelfChanged();
+        }
+        return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lParam) == HTCLIENT && reinterpret_cast<HWND>(wParam) == hwnd) {  // the children's bubble up here too
+            POINT cursor{};
+            GetCursorPos(&cursor);
+            ScreenToClient(hwnd, &cursor);
+            const Part part = self->HitAt(cursor).part;
+            if (part != Part::None) {
+                SetCursor(LoadCursorW(nullptr, part == Part::Field ? IDC_IBEAM : IDC_HAND));
+                return TRUE;
+            }
+        }
+        break;
+    case WM_ACTIVATE:
+        if (LOWORD(wParam) == WA_INACTIVE) {
+            self->CloseSuggestions();
+        }
+        break;
+    case WM_DPICHANGED:
+        self->ApplyFont();
+        self->Changed();
+        return 0;
+    default:
+        break;
     }
     return DefWindowProcW(hwnd, message, wParam, lParam);
-}
-
-LRESULT CALLBACK BrowserView::EditProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR self) {
-    if (message == WM_KEYDOWN && wParam == VK_RETURN) {
-        reinterpret_cast<BrowserView*>(self)->NavigateBar();
-        return 0;
-    }
-    if (message == WM_KEYDOWN && wParam == VK_ESCAPE) {
-        SetFocus(reinterpret_cast<BrowserView*>(self)->window_);
-        return 0;
-    }
-    if ((message == WM_SETFOCUS || message == WM_KILLFOCUS) && self != 0) {
-        const auto* view = reinterpret_cast<BrowserView*>(self);
-        if (view->host_ != nullptr) {
-            InvalidateRect(view->host_, nullptr, FALSE);
-        }
-    }
-    return DefSubclassProc(hwnd, message, wParam, lParam);
 }
 
 void BrowserView::NoteUserFailure(const std::string& why, HRESULT code) {
@@ -603,6 +560,49 @@ void BrowserView::Create() {
     }
 }
 
+void BrowserView::Adopt(ICoreWebView2Controller* controller, ICoreWebView2* view, ICoreWebView2Environment* opener) {
+    controller->put_IsVisible(FALSE);
+    wil::com_ptr<ICoreWebView2Controller2> colored;
+    if (SUCCEEDED(controller->QueryInterface(IID_PPV_ARGS(colored.put())))) {
+        colored->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255, 0x12, 0x12, 0x13});
+    }
+    wil::com_ptr<ICoreWebView2Settings> settings;
+    if (SUCCEEDED(view->get_Settings(settings.put()))) {
+        settings->put_IsStatusBarEnabled(FALSE);
+    }
+    Arm(view, opener);
+    WatchAddress(view);
+    EventRegistrationToken token{};
+    controller->add_AcceleratorKeyPressed(  // the browser's own keys, while the page has them
+        Microsoft::WRL::Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+            [this](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) {
+                COREWEBVIEW2_KEY_EVENT_KIND kind{};
+                UINT key = 0;
+                if (shutdown_ || FAILED(args->get_KeyEventKind(&kind)) || FAILED(args->get_VirtualKey(&key)) ||
+                    (kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN)) {
+                    return S_OK;
+                }
+                const auto down = [](int code) { return (GetKeyState(code) & 0x8000) != 0; };
+                if (Shortcut(key, down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU), true)) {
+                    args->put_Handled(TRUE);
+                }
+                return S_OK;
+            })
+            .Get(),
+        &token);
+    controller->add_ZoomFactorChanged(  // the field says so when it is not 100 %
+        Microsoft::WRL::Callback<ICoreWebView2ZoomFactorChangedEventHandler>(
+            [this](ICoreWebView2Controller* sender, IUnknown*) {
+                if (!shutdown_ && sender != nullptr && sender == ActiveController()) {
+                    LayoutPage();
+                    InvalidateBar();
+                }
+                return S_OK;
+            })
+            .Get(),
+        &token);
+}
+
 void BrowserView::BeginEnvironment(const std::wstring& data, bool tool) {
     const HRESULT started = CreateCoreWebView2EnvironmentWithOptions(
         nullptr, data.c_str(), nullptr,
@@ -648,16 +648,7 @@ void BrowserView::BeginEnvironment(const std::wstring& data, bool tool) {
                                          Fail("Окно браузера не создалось", E_FAIL);
                                          return S_OK;
                                      }
-                                     controller_->put_IsVisible(FALSE);
-                                     if (const auto colored = controller_.try_query<ICoreWebView2Controller2>()) {
-                                         colored->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255, 0x12, 0x12, 0x13});
-                                     }
-                                     wil::com_ptr<ICoreWebView2Settings> settings;
-                                     if (SUCCEEDED(view_->get_Settings(settings.put()))) {
-                                         settings->put_IsStatusBarEnabled(FALSE);
-                                     }
-                                     Arm(view_.get(), toolEnvironment_.get());
-                                     WatchAddress(view_.get());
+                                     Adopt(controller_.get(), view_.get(), toolEnvironment_.get());
                                      EventRegistrationToken token{};
                                      if (SUCCEEDED(view_->GetDevToolsProtocolEventReceiver(L"Page.loadEventFired",
                                                                                            loadReceiver_.put()))) {
@@ -693,16 +684,14 @@ void BrowserView::BeginEnvironment(const std::wstring& data, bool tool) {
                                      }
                                      // ApplyPlace skips the layout when the host was already sitting at this rect,
                                      // which is the usual case: the tab opened before the page finished starting.
-                                     LayoutPage();
-                                     if (focusBar_ && edit_ != nullptr) {
+                                     Changed();
+                                     if (focusBar_) {
+                                         // Not when the field has the keys already: what is being typed would be selected and lost.
                                          const HWND focus = GetFocus();
-                                         if (focus == nullptr || focus == window_ || focus == host_ || focus == edit_) {
-                                             SetFocus(edit_);
+                                         if (focus == nullptr || focus == window_ || focus == host_) {
+                                             EnterAddress();
                                          }
                                          focusBar_ = false;
-                                     }
-                                     if (host_ != nullptr) {
-                                         InvalidateRect(host_, nullptr, FALSE);
                                      }
                                      return S_OK;
                                  })
@@ -742,13 +731,22 @@ void BrowserView::Place(const RECT& bounds, bool visible) {
 void BrowserView::Blank() {
     shown_ = false;
     placeVisible_ = false;
+    if (!toolDrives_) {
+        KeepClosed(closed_, PageAddress(0));
+    }
+    toolDrives_ = false;
+    DropQuestions(0);
+    live_[0].target.clear();
+    pending_.clear();
     if (view_) {
         view_->Navigate(L"about:blank");
     }
     // The tool's page goes blank. A tab the person opened keeps its address.
-    if (page_ == 0 && edit_ != nullptr) {
-        SetWindowTextW(edit_, L"");
+    if (page_ == 0) {
+        focusPage_ = false;
+        LeaveAddress();
     }
+    CloseSuggestions();
     if (controller_) {
         controller_->put_IsVisible(FALSE);
     }
@@ -764,6 +762,15 @@ void BrowserView::Blank() {
 
 void BrowserView::Shutdown() {
     shutdown_ = true;
+    DropQuestions(-1);
+    downloads_.clear();
+    SaveHistoryNow();
+    EndRename(false);
+    for (HWND* made : {&suggest_, &tip_}) {
+        if (*made != nullptr) {
+            DestroyWindow(std::exchange(*made, nullptr));
+        }
+    }
     for (ExtraPage& page : extras_) {
         if (page.controller) {
             page.controller->Close();
@@ -783,10 +790,11 @@ void BrowserView::Shutdown() {
         edit_ = nullptr;
     }
     if (host_ != nullptr) {
+        SetWindowLongPtrW(host_, GWLP_USERDATA, 0);  // its last messages find nothing of this
         DestroyWindow(host_);
         host_ = nullptr;
     }
-    for (HFONT* made : {&font_, &chipFont_, &monoFont_}) {
+    for (HFONT* made : {&font_, &boldFont_, &chipFont_, &monoFont_, &tileFont_}) {
         if (*made != nullptr) {
             DeleteObject(*made);
             *made = nullptr;
@@ -816,9 +824,13 @@ bool BrowserView::Ready(bool& fresh, std::string& error, const std::atomic<bool>
     }
     shown_ = true;
     if (!Post([this] {
+            toolDrives_ = true;
             Create();
             if (show_) {
                 show_();
+            }
+            if (page_ == 0) {
+                Changed();  // the start page makes way for the agent's
             }
         })) {
         error = "Окно клиента закрыто";
@@ -962,229 +974,6 @@ void BrowserView::ParentMoved() {
     ApplyPlace();
 }
 
-void BrowserView::PaintChrome(HDC dc, const RECT& client) {
-    if (gdip_ == 0 || client.right <= 0) {
-        return;
-    }
-    const RECT field = FieldRect(client);
-    if (field.right - field.left < Dip(16) || field.bottom <= field.top) {
-        return;
-    }
-    Gdiplus::Graphics canvas(dc);
-    canvas.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    canvas.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-    {
-        // The back arrow: lit while the page has somewhere to go back to.
-        BOOL can = FALSE;
-        if (ICoreWebView2* view = ActiveView()) {
-            view->get_CanGoBack(&can);
-        }
-        if (can && hot_ == kHitBack) {
-            const Gdiplus::SolidBrush hover(Gdiplus::Color(255, 0x2e, 0x2e, 0x33));
-            canvas.FillEllipse(&hover, static_cast<float>(back_.left), static_cast<float>(back_.top),
-                               static_cast<float>(back_.right - back_.left),
-                               static_cast<float>(back_.bottom - back_.top));
-        }
-        const BYTE shade = !can ? 0x55 : (hot_ == kHitBack ? 0xf2 : 0xb4);
-        Gdiplus::Pen arrow(Gdiplus::Color(255, shade, shade, shade), std::max(1.4f, DipF(1.6f)));
-        arrow.SetLineJoin(Gdiplus::LineJoinRound);
-        arrow.SetStartCap(Gdiplus::LineCapRound);
-        arrow.SetEndCap(Gdiplus::LineCapRound);
-        const float ax = (back_.left + back_.right) / 2.f;
-        const float ay = (back_.top + back_.bottom) / 2.f;
-        const float half = DipF(6.f);
-        canvas.DrawLine(&arrow, ax + half, ay, ax - half, ay);
-        canvas.DrawLine(&arrow, ax - half, ay, ax - half * 0.15f, ay - half * 0.85f);
-        canvas.DrawLine(&arrow, ax - half, ay, ax - half * 0.15f, ay + half * 0.85f);
-    }
-    const float radius = DipF(8.f);
-    const float left = static_cast<float>(field.left);
-    const float top = static_cast<float>(field.top);
-    const float right = static_cast<float>(field.right);
-    const float bottom = static_cast<float>(field.bottom);
-    const float diameter = radius * 2.f;
-    Gdiplus::GraphicsPath path;
-    path.AddArc(left, top, diameter, diameter, 180.f, 90.f);
-    path.AddArc(right - diameter, top, diameter, diameter, 270.f, 90.f);
-    path.AddArc(right - diameter, bottom - diameter, diameter, diameter, 0.f, 90.f);
-    path.AddArc(left, bottom - diameter, diameter, diameter, 90.f, 90.f);
-    path.CloseFigure();
-    const Gdiplus::SolidBrush fill(Gdiplus::Color(255, 0x23, 0x23, 0x27));
-    canvas.FillPath(&fill, &path);
-    if (edit_ != nullptr && GetFocus() == edit_) {
-        const Gdiplus::Pen ring(Gdiplus::Color(190, 0x4c, 0x92, 0xff), std::max(1.f, DipF(1.f)));
-        canvas.DrawPath(&ring, &path);
-    }
-    // The same magnifier as the sidebar's search, sitting in the field's left end.
-    const float cx = left + DipF(16.f);
-    const float cy = (top + bottom) / 2.f;
-    const Gdiplus::Pen icon(Gdiplus::Color(255, 0x9c, 0x9e, 0xa4), std::max(1.f, DipF(1.3f)));
-    const float glass = DipF(4.5f);
-    canvas.DrawEllipse(&icon, cx - DipF(1.f) - glass, cy - DipF(1.f) - glass, glass * 2.f, glass * 2.f);
-    canvas.DrawLine(&icon, cx + DipF(2.5f), cy + DipF(2.5f), cx + DipF(5.5f), cy + DipF(5.5f));
-
-    // The star: this page in the bookmarks (lit) or not; only while a page is open.
-    if (BookmarkHost(ActiveSource()).empty() || star_.right <= star_.left) {
-        return;
-    }
-    if (hot_ == kHitStar) {
-        const Gdiplus::SolidBrush hover(Gdiplus::Color(255, 0x2e, 0x2e, 0x33));
-        Gdiplus::GraphicsPath back;
-        const float sl = static_cast<float>(star_.left), st = static_cast<float>(star_.top);
-        const float sr = static_cast<float>(star_.right), sb = static_cast<float>(star_.bottom);
-        const float d = DipF(12.f);
-        back.AddArc(sl, st, d, d, 180.f, 90.f);
-        back.AddArc(sr - d, st, d, d, 270.f, 90.f);
-        back.AddArc(sr - d, sb - d, d, d, 0.f, 90.f);
-        back.AddArc(sl, sb - d, d, d, 90.f, 90.f);
-        back.CloseFigure();
-        canvas.FillPath(&hover, &back);
-    }
-    const float sx = (star_.left + star_.right) / 2.f;
-    const float sy = (star_.top + star_.bottom) / 2.f + DipF(0.5f);
-    const float outer = DipF(6.5f);
-    const float inner = outer * 0.45f;
-    Gdiplus::PointF points[10];
-    for (int i = 0; i < 10; ++i) {
-        const float angle = -1.5707963f + static_cast<float>(i) * 0.6283185f;
-        const float r = i % 2 == 0 ? outer : inner;
-        points[i] = Gdiplus::PointF(sx + r * std::cos(angle), sy + r * std::sin(angle));
-    }
-    if (Marked(ActiveSource())) {
-        const Gdiplus::SolidBrush lit(Gdiplus::Color(255, 0x4c, 0x92, 0xff));
-        canvas.FillPolygon(&lit, points, 10);
-    } else {
-        const BYTE shade = hot_ == kHitStar ? 0xf2 : 0x9c;
-        Gdiplus::Pen outline(Gdiplus::Color(255, shade, shade, static_cast<BYTE>(shade + (shade == 0xf2 ? 6 : 8))),
-                             std::max(1.f, DipF(1.2f)));
-        outline.SetLineJoin(Gdiplus::LineJoinRound);
-        canvas.DrawPolygon(&outline, points, 10);
-    }
-}
-
-void BrowserView::SetHooks(std::function<int(HMENU, POINT)> menu, std::function<void()> newTab) {
-    menu_ = std::move(menu);
-    newTab_ = std::move(newTab);
-}
-
-void BrowserView::LoadMarks() {
-    if (marksLoaded_) {
-        return;
-    }
-    marksLoaded_ = true;
-    marks_ = LoadBookmarks();
-}
-
-void BrowserView::SaveMarks() {
-    if (!SaveBookmarks(marks_)) {
-        JournalWrite("браузер", L"Закладки не сохранились в " + BookmarksFolder() + L"\\bookmarks.json");
-    }
-    LayoutPage();  // the row may have come or gone: the page moves with it
-    if (host_ != nullptr) {
-        InvalidateRect(host_, nullptr, FALSE);
-    }
-}
-
-void BrowserView::LayoutBar() {
-    chips_.clear();
-    markView_ = {};
-    markMax_ = 0;
-    star_ = {};
-    back_ = {};
-    if (host_ == nullptr) {
-        return;
-    }
-    RECT client{};
-    GetClientRect(host_, &client);
-    const RECT field = FieldRect(client);
-    back_ = RECT{Dip(8), field.top, Dip(8) + Dip(32), field.bottom};
-    star_ = RECT{field.right - Dip(30), field.top + Dip(4), field.right - Dip(6), field.bottom - Dip(4)};
-    if (marks_.empty()) {
-        return;
-    }
-    const HDC dc = GetDC(host_);
-    if (dc == nullptr) {
-        return;
-    }
-    const HGDIOBJ old = SelectObject(dc, chipFont_ != nullptr ? static_cast<HGDIOBJ>(chipFont_) : GetStockObject(DEFAULT_GUI_FONT));
-    std::vector<int> widths;
-    int total = 0;
-    const int gap = Dip(2);
-    for (const Bookmark& mark : marks_) {
-        SIZE size{};
-        GetTextExtentPoint32W(dc, mark.name.c_str(), static_cast<int>(mark.name.size()), &size);
-        // Padding 5, the icon 14, 6 to the name, the name (at most 160), padding 8.
-        const int width = Dip(5) + Dip(14) + Dip(6) + std::min(static_cast<int>(size.cx), Dip(160)) + Dip(8);
-        widths.push_back(width);
-        total += width + gap;
-    }
-    SelectObject(dc, old);
-    ReleaseDC(host_, dc);
-    // The first icon stands under the magnifier.
-    const int first = static_cast<int>(field.left) + Dip(4);
-    const int top = Dip(46);
-    const int bottom = top + Dip(24);
-    const int limit = static_cast<int>(field.right);
-    // Too many to fit: the row scrolls under the wheel, and what sticks out at an edge is cut there.
-    markView_ = RECT{first, top, limit, bottom};
-    markMax_ = std::max(0, total - gap - (limit - first));
-    markScroll_ = std::clamp(markScroll_, 0, markMax_);
-    int x = first - markScroll_;
-    for (size_t i = 0; i < marks_.size(); ++i) {
-        if (x + widths[i] > first && x < limit) {
-            chips_.push_back({RECT{x, top, x + widths[i], bottom}, i});
-        }
-        x += widths[i] + gap;
-    }
-}
-
-void BrowserView::ScrollMarks(int pixels) {
-    const int moved = std::clamp(markScroll_ + pixels, 0, markMax_);
-    if (moved == markScroll_) {
-        return;
-    }
-    markScroll_ = moved;
-    LayoutBar();
-    InvalidateBar();
-}
-
-int BrowserView::HitBar(POINT point) const {
-    if (PtInRect(&back_, point)) {
-        return kHitBack;
-    }
-    if (PtInRect(&star_, point) && !BookmarkHost(ActiveSource()).empty()) {
-        return kHitStar;
-    }
-    for (const Chip& chip : chips_) {
-        if (PtInRect(&chip.rect, point) && PtInRect(&markView_, point)) {  // not the cut-off part
-            return static_cast<int>(chip.index);
-        }
-    }
-    return kHitNone;
-}
-
-void BrowserView::SetHot(int hot) {
-    if (hot != kHitNone && !tracking_ && host_ != nullptr) {
-        TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, host_, 0};
-        tracking_ = TrackMouseEvent(&track) != FALSE;
-    }
-    if (hot == hot_) {
-        return;
-    }
-    hot_ = hot;
-    InvalidateBar();
-}
-
-void BrowserView::InvalidateBar() {
-    if (host_ == nullptr) {
-        return;
-    }
-    RECT client{};
-    GetClientRect(host_, &client);
-    const RECT bar{0, 0, client.right, BarHeight()};
-    InvalidateRect(host_, &bar, FALSE);
-}
-
 std::wstring BrowserView::PageAddress(int slot) const {
     ICoreWebView2* view = ViewOf(slot);
     if (view == nullptr) {
@@ -1195,332 +984,6 @@ std::wstring BrowserView::PageAddress(int slot) const {
         return {};
     }
     return source.get();
-}
-
-bool BrowserView::Marked(const std::wstring& source) const {
-    return !source.empty() &&
-           std::ranges::any_of(marks_, [&](const Bookmark& mark) { return SameAddress(mark.url, source); });
-}
-
-void BrowserView::OpenMark(size_t index, bool newTab) {
-    if (index >= marks_.size()) {
-        return;
-    }
-    const std::wstring url = marks_[index].url;
-    if (newTab && newTab_) {
-        newTab_();  // the new tab is on show now; its page comes up with this address
-    }
-    Go(url);
-}
-
-void BrowserView::ToggleStar() {
-    const std::wstring source = ActiveSource();
-    if (BookmarkHost(source).empty()) {
-        return;
-    }
-    const auto found = std::ranges::find_if(marks_, [&](const Bookmark& mark) { return SameAddress(mark.url, source); });
-    if (found != marks_.end()) {
-        marks_.erase(found);
-    } else {
-        std::wstring title;
-        if (ICoreWebView2* view = ActiveView()) {
-            wil::unique_cotaskmem_string text;
-            if (SUCCEEDED(view->get_DocumentTitle(&text)) && text != nullptr) {
-                title = text.get();
-            }
-        }
-        marks_.push_back({BookmarkName(title, source), source});
-    }
-    SaveMarks();
-    FetchIcon(ActiveView());
-}
-
-void BrowserView::OnBarClick(POINT point, bool middle) {
-    const int hit = HitBar(point);
-    if (hit == kHitBack) {
-        BOOL can = FALSE;
-        if (ICoreWebView2* view = ActiveView(); view != nullptr && SUCCEEDED(view->get_CanGoBack(&can)) && can) {
-            view->GoBack();
-        }
-    } else if (hit == kHitStar && !middle) {
-        ToggleStar();
-    } else if (hit >= 0) {
-        OpenMark(static_cast<size_t>(hit), middle || (GetKeyState(VK_CONTROL) & 0x8000) != 0);
-    }
-}
-
-void BrowserView::OnBarMenu(POINT point) {
-    if (!menu_ || host_ == nullptr || point.y >= BarHeight()) {
-        return;
-    }
-    const int hit = HitBar(point);
-    constexpr UINT kOpen = 1, kNewTab = 2, kLeft = 3, kRight = 4, kRemove = 5, kRestore = 6;
-    wil::unique_hmenu menu(CreatePopupMenu());
-    const bool onChip = hit >= 0 && static_cast<size_t>(hit) < marks_.size();
-    if (onChip) {
-        const size_t index = static_cast<size_t>(hit);
-        AppendMenuW(menu.get(), MF_STRING, kOpen, L"Открыть");
-        if (newTab_) {
-            AppendMenuW(menu.get(), MF_STRING, kNewTab, L"Открыть в новой вкладке\tСр. кнопка");
-        }
-        AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu.get(), MF_STRING | (index == 0 ? MF_GRAYED : 0), kLeft, L"Левее");
-        AppendMenuW(menu.get(), MF_STRING | (index + 1 >= marks_.size() ? MF_GRAYED : 0), kRight, L"Правее");
-        AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu.get(), MF_STRING, kRemove, L"Удалить");
-    }
-    std::vector<Bookmark> probe = marks_;
-    if (RestoreDefaultBookmarks(probe) > 0) {
-        if (onChip) {
-            AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
-        }
-        AppendMenuW(menu.get(), MF_STRING, kRestore, L"Вернуть начальные закладки");
-    }
-    if (GetMenuItemCount(menu.get()) <= 0) {
-        return;
-    }
-    POINT at = point;
-    ClientToScreen(host_, &at);
-    const int chosen = menu_(menu.get(), at);
-    const size_t index = onChip ? static_cast<size_t>(hit) : 0;
-    switch (chosen) {
-    case kOpen:
-        OpenMark(index, false);
-        break;
-    case kNewTab:
-        OpenMark(index, true);
-        break;
-    case kLeft:
-        if (onChip && index > 0) {
-            std::swap(marks_[index], marks_[index - 1]);
-            SaveMarks();
-        }
-        break;
-    case kRight:
-        if (onChip && index + 1 < marks_.size()) {
-            std::swap(marks_[index], marks_[index + 1]);
-            SaveMarks();
-        }
-        break;
-    case kRemove:
-        if (onChip) {
-            marks_.erase(marks_.begin() + static_cast<std::ptrdiff_t>(index));
-            hot_ = kHitNone;
-            SaveMarks();
-        }
-        break;
-    case kRestore:
-        RestoreDefaultBookmarks(marks_);
-        SaveMarks();
-        break;
-    default:
-        break;
-    }
-}
-
-void BrowserView::PaintBar(HDC dc, const RECT& client) {
-    const int bar = BarHeight();
-    if (client.right <= 0 || bar <= 0) {
-        return;
-    }
-    // Drawn aside and put down whole: a hover repaints the row without a flash.
-    const HDC memory = CreateCompatibleDC(dc);
-    const HBITMAP bitmap = CreateCompatibleBitmap(dc, client.right, bar);
-    if (memory == nullptr || bitmap == nullptr) {
-        if (memory != nullptr) {
-            DeleteDC(memory);
-        }
-        if (bitmap != nullptr) {
-            DeleteObject(bitmap);
-        }
-        PaintChrome(dc, client);
-        return;
-    }
-    const HGDIOBJ oldBitmap = SelectObject(memory, bitmap);
-    const RECT area{0, 0, client.right, bar};
-    if (ground_ != nullptr) {
-        FillRect(memory, &area, ground_);
-    }
-    PaintChrome(memory, client);
-    const std::wstring current = BookmarkHost(ActiveSource());
-    const auto iconBox = [&](const Chip& chip) {
-        const int size = Dip(14);
-        const int left = static_cast<int>(chip.rect.left) + Dip(5);
-        const int top = static_cast<int>(chip.rect.top + chip.rect.bottom) / 2 - size / 2;
-        return RECT{left, top, left + size, top + size};
-    };
-    const auto rounded = [](Gdiplus::GraphicsPath& path, float l, float t, float r, float b, float radius) {
-        const float d = radius * 2.f;
-        path.AddArc(l, t, d, d, 180.f, 90.f);
-        path.AddArc(r - d, t, d, d, 270.f, 90.f);
-        path.AddArc(r - d, b - d, d, d, 0.f, 90.f);
-        path.AddArc(l, b - d, d, d, 90.f, 90.f);
-        path.CloseFigure();
-    };
-    // A row that scrolls is cut at its edges: the icons, the names and the hover all stay inside.
-    const int savedDc = SaveDC(memory);
-    IntersectClipRect(memory, markView_.left, markView_.top, markView_.right, markView_.bottom);
-    std::vector<bool> lettered(chips_.size(), false);
-    if (gdip_ != 0) {
-        Gdiplus::Graphics canvas(memory);
-        canvas.SetClip(Gdiplus::Rect(markView_.left, markView_.top, markView_.right - markView_.left, markView_.bottom - markView_.top));
-        canvas.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-        canvas.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-        canvas.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-        for (size_t c = 0; c < chips_.size(); ++c) {
-            const Chip& chip = chips_[c];
-            const Bookmark& mark = marks_[chip.index];
-            const std::wstring host = BookmarkHost(mark.url);
-            if (hot_ == static_cast<int>(chip.index)) {
-                Gdiplus::GraphicsPath back;
-                rounded(back, static_cast<float>(chip.rect.left), static_cast<float>(chip.rect.top),
-                        static_cast<float>(chip.rect.right), static_cast<float>(chip.rect.bottom), DipF(6.f));
-                const Gdiplus::SolidBrush hover(Gdiplus::Color(255, 0x23, 0x23, 0x27));
-                canvas.FillPath(&hover, &back);
-            }
-            const RECT box = iconBox(chip);
-            const auto boxF = Gdiplus::RectF(static_cast<float>(box.left), static_cast<float>(box.top),
-                                             static_cast<float>(box.right - box.left),
-                                             static_cast<float>(box.bottom - box.top));
-            if (Gdiplus::Bitmap* icon = Icon(host)) {
-                canvas.DrawImage(icon, boxF);
-            } else {
-                // No icon yet (the site has not been opened here): its letter on a tint of its own, muted.
-                unsigned hash = 2166136261u;
-                for (const wchar_t ch : host) {
-                    hash = (hash ^ static_cast<unsigned>(ch)) * 16777619u;
-                }
-                const float hue = static_cast<float>(hash % 360u);
-                const auto channel = [&](float n) {
-                    const float k = std::fmod(n + hue / 30.f, 12.f);
-                    const float a = 0.30f * std::min(0.30f, 1.f - 0.30f);
-                    return static_cast<BYTE>(255.f * (0.30f - a * std::max(-1.f, std::min({k - 3.f, 9.f - k, 1.f}))));
-                };
-                Gdiplus::GraphicsPath tile;
-                rounded(tile, boxF.X, boxF.Y, boxF.X + boxF.Width, boxF.Y + boxF.Height, DipF(3.5f));
-                const Gdiplus::SolidBrush tint(Gdiplus::Color(255, channel(0.f), channel(8.f), channel(4.f)));
-                canvas.FillPath(&tint, &tile);
-                lettered[c] = true;
-            }
-            if (host == current) {  // the site on show: a short line under its icon
-                const float mid = boxF.X + boxF.Width / 2.f;
-                const Gdiplus::SolidBrush lit(Gdiplus::Color(255, 0x4c, 0x92, 0xff));
-                Gdiplus::GraphicsPath line;
-                rounded(line, mid - DipF(5.f), static_cast<float>(chip.rect.bottom) - DipF(2.5f), mid + DipF(5.f),
-                        static_cast<float>(chip.rect.bottom) - DipF(0.5f), DipF(1.f));
-                canvas.FillPath(&lit, &line);
-            }
-        }
-    }
-    SetBkMode(memory, TRANSPARENT);
-    const HGDIOBJ chipFont = chipFont_ != nullptr ? static_cast<HGDIOBJ>(chipFont_) : GetStockObject(DEFAULT_GUI_FONT);
-    const HGDIOBJ oldFont = SelectObject(memory, chipFont);
-    for (size_t c = 0; c < chips_.size(); ++c) {
-        const Chip& chip = chips_[c];
-        const Bookmark& mark = marks_[chip.index];
-        const RECT box = iconBox(chip);
-        if (lettered[c] && monoFont_ != nullptr && !mark.name.empty()) {
-            SelectObject(memory, monoFont_);
-            SetTextColor(memory, RGB(0xe6, 0xe8, 0xec));
-            RECT letterBox = box;
-            const wchar_t letter[2] = {static_cast<wchar_t>(std::towupper(mark.name[0])), 0};
-            DrawTextW(memory, letter, 1, &letterBox, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-            SelectObject(memory, chipFont);
-        }
-        const bool bright = hot_ == static_cast<int>(chip.index) || BookmarkHost(mark.url) == current;
-        SetTextColor(memory, bright ? RGB(0xf2, 0xf4, 0xf8) : RGB(0x9c, 0x9e, 0xa4));
-        RECT text{box.right + Dip(6), chip.rect.top, chip.rect.right - Dip(8), chip.rect.bottom};
-        DrawTextW(memory, mark.name.c_str(), static_cast<int>(mark.name.size()), &text,
-                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-    }
-    SelectObject(memory, oldFont);
-    RestoreDC(memory, savedDc);
-    BitBlt(dc, 0, 0, client.right, bar, memory, 0, 0, SRCCOPY);
-    SelectObject(memory, oldBitmap);
-    DeleteObject(bitmap);
-    DeleteDC(memory);
-}
-
-void BrowserView::WatchIcon(ICoreWebView2* view) {
-    wil::com_ptr<ICoreWebView2_15> fifteen;
-    if (view == nullptr || FAILED(view->QueryInterface(IID_PPV_ARGS(fifteen.put())))) {
-        return;  // an older WebView2: the letters stay
-    }
-    EventRegistrationToken token{};
-    fifteen->add_FaviconChanged(Microsoft::WRL::Callback<ICoreWebView2FaviconChangedEventHandler>(
-                                    [this](ICoreWebView2* sender, IUnknown*) {
-                                        FetchIcon(sender);
-                                        return S_OK;
-                                    })
-                                    .Get(),
-                                &token);
-}
-
-// A bookmarked site's icon, kept as favicons\<host>.png beside bookmarks.json once the site has been open here. Not
-// for one with a built-in icon: WebView2 gives 16 pixels, and on a light Windows GitHub's is black, lost on this row.
-void BrowserView::FetchIcon(ICoreWebView2* view) {
-    wil::com_ptr<ICoreWebView2_15> fifteen;
-    if (view == nullptr || FAILED(view->QueryInterface(IID_PPV_ARGS(fifteen.put())))) {
-        return;
-    }
-    wil::unique_cotaskmem_string source;
-    if (FAILED(view->get_Source(&source)) || source == nullptr) {
-        return;
-    }
-    const std::wstring host = BookmarkHost(source.get());
-    if (host.empty() ||
-        std::ranges::none_of(marks_, [&](const Bookmark& mark) { return BookmarkHost(mark.url) == host; }) ||
-        !BuiltInIcon(host).empty()) {
-        return;
-    }
-    fifteen->GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
-                        Microsoft::WRL::Callback<ICoreWebView2GetFaviconCompletedHandler>(
-                            [this, host](HRESULT result, IStream* stream) -> HRESULT {
-                                if (shutdown_ || FAILED(result) || stream == nullptr) {
-                                    return S_OK;
-                                }
-                                std::string bytes;
-                                char chunk[8192];
-                                ULONG read = 0;
-                                while (SUCCEEDED(stream->Read(chunk, sizeof(chunk), &read)) && read > 0 &&
-                                       bytes.size() < (1u << 20)) {
-                                    bytes.append(chunk, read);
-                                }
-                                std::shared_ptr<Gdiplus::Bitmap> icon = DecodeIcon(bytes);
-                                if (!icon) {
-                                    return S_OK;
-                                }
-                                const std::filesystem::path folder =
-                                    std::filesystem::path(BookmarksFolder()) / L"favicons";
-                                std::error_code error;
-                                std::filesystem::create_directories(folder, error);
-                                std::ofstream(folder / (host + L".png"), std::ios::binary | std::ios::trunc) << bytes;
-                                icons_[host] = std::move(icon);
-                                InvalidateBar();
-                                return S_OK;
-                            })
-                            .Get());
-}
-
-Gdiplus::Bitmap* BrowserView::Icon(const std::wstring& host) {
-    if (host.empty() || gdip_ == 0) {
-        return nullptr;
-    }
-    if (const auto found = icons_.find(host); found != icons_.end()) {
-        return found->second.get();
-    }
-    std::shared_ptr<Gdiplus::Bitmap>& slot = icons_[host];
-    slot = DecodeIcon(BuiltInIcon(host));
-    if (slot) {
-        return slot.get();
-    }
-    std::ifstream in(std::filesystem::path(BookmarksFolder()) / L"favicons" / (host + L".png"), std::ios::binary);
-    if (in) {
-        std::stringstream bytes;
-        bytes << in.rdbuf();
-        slot = DecodeIcon(bytes.str());
-    }
-    return slot.get();
 }
 
 ICoreWebView2* BrowserView::ViewOf(int slot) const {
@@ -1544,7 +1007,7 @@ void BrowserView::WatchAddress(ICoreWebView2* view) {
         return;
     }
     EventRegistrationToken token{};
-    view->add_HistoryChanged(  // the arrow lights or dims with the page's history
+    view->add_HistoryChanged(  // the arrows light or dim with the page's history
         Microsoft::WRL::Callback<ICoreWebView2HistoryChangedEventHandler>(
             [this](ICoreWebView2* sender, IUnknown*) {
                 if (sender != nullptr && sender == ActiveView()) {
@@ -1557,19 +1020,24 @@ void BrowserView::WatchAddress(ICoreWebView2* view) {
     view->add_SourceChanged(
         Microsoft::WRL::Callback<ICoreWebView2SourceChangedEventHandler>(
             [this](ICoreWebView2* sender, ICoreWebView2SourceChangedEventArgs*) {
-                if (sender != nullptr && sender == ActiveView()) {
-                    InvalidateBar();  // the star and the lit chip follow the page
+                const int slot = SlotOf(sender);
+                if (slot < 0 || shutdown_) {
+                    return S_OK;
+                }
+                // Not on a blank one: a page just made says about:blank first, and the person's address waits for it.
+                const bool there = !PageAddress(slot).empty();
+                if (there) {
+                    Live& live = live_[slot];
+                    live.target.clear();
+                    live.bare = false;
                 }
                 ReadTitle(sender);
-                if (edit_ == nullptr || GetFocus() == edit_ || sender == nullptr || sender != ActiveView()) {
-                    return S_OK;
+                if (slot == page_) {
+                    Changed();  // the field, the star and the lit bookmark follow the page
+                    if (there && focusPage_) {
+                        FocusPage();
+                    }
                 }
-                wil::unique_cotaskmem_string source;
-                if (FAILED(sender->get_Source(&source)) || source == nullptr ||
-                    wcscmp(source.get(), L"about:blank") == 0) {
-                    return S_OK;
-                }
-                SetWindowTextW(edit_, source.get());
                 return S_OK;
             })
             .Get(),
@@ -1578,6 +1046,50 @@ void BrowserView::WatchAddress(ICoreWebView2* view) {
         Microsoft::WRL::Callback<ICoreWebView2DocumentTitleChangedEventHandler>(
             [this](ICoreWebView2* sender, IUnknown*) {
                 ReadTitle(sender);
+                const int slot = SlotOf(sender);
+                if (slot < 0 || shutdown_ || (slot == 0 ? toolDrives_ : !live_[slot].personal)) {
+                    return S_OK;
+                }
+                if (NameVisit(visits_, PageAddress(slot), PageTitle(slot))) {
+                    HistoryChanged();
+                }
+                return S_OK;
+            })
+            .Get(),
+        &token);
+    view->add_NavigationCompleted(
+        Microsoft::WRL::Callback<ICoreWebView2NavigationCompletedEventHandler>(
+            [this](ICoreWebView2* sender, ICoreWebView2NavigationCompletedEventArgs* args) {
+                const int slot = SlotOf(sender);
+                UINT64 id = 0;
+                if (slot < 0 || shutdown_ || FAILED(args->get_NavigationId(&id))) {
+                    return S_OK;
+                }
+                Live& live = live_[slot];
+                if (id != live.navigation) {
+                    return S_OK;  // given up for a newer one, which is still on its way
+                }
+                BOOL good = FALSE;
+                COREWEBVIEW2_WEB_ERROR_STATUS status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                args->get_IsSuccess(&good);
+                args->get_WebErrorStatus(&status);
+                live.loading = false;
+                live.until = GetTickCount64();
+                // A site's own "not found" page is a page too: it came, whatever the engine calls it.
+                int answer = 0;
+                if (wil::com_ptr<ICoreWebView2NavigationCompletedEventArgs2> more;
+                    SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(more.put())))) {
+                    more->get_HttpStatusCode(&answer);
+                }
+                live.failed = !good && answer < 400 && status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED &&
+                              status != COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED;
+                live.target.clear();
+                if (good) {
+                    RecordVisit(slot);
+                }
+                if (slot == page_) {
+                    Changed();
+                }
                 return S_OK;
             })
             .Get(),
@@ -1593,10 +1105,38 @@ void BrowserView::Arm(ICoreWebView2* view, ICoreWebView2Environment* opener) {
     // Nothing the page does on its own may land on this computer or the home network.
     view->add_NavigationStarting(
         Microsoft::WRL::Callback<ICoreWebView2NavigationStartingEventHandler>(
-            [this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) {
+            [this](ICoreWebView2* sender, ICoreWebView2NavigationStartingEventArgs* args) {
                 wil::unique_cotaskmem_string uri;
-                if (FAILED(args->get_Uri(&uri)) || !uri || !MayNavigateTo(ToUtf8(uri.get()))) {
+                const std::string url = SUCCEEDED(args->get_Uri(&uri)) && uri ? ToUtf8(uri.get()) : std::string{};
+                const int slot = SlotOf(sender);
+                if (!MayNavigateTo(url)) {
                     args->put_Cancel(TRUE);
+                    if (slot >= 0 && !live_[slot].target.empty()) {  // the person's own address: it says why nothing came
+                        live_[slot].target.clear();
+                        const bool local = (url.starts_with("http://") || url.starts_with("https://")) && LocalBrowserAddress(url);
+                        Post([this, local] {
+                            ShelfNote(local ? L"Локальные адреса здесь не открываются" : L"Такой адрес здесь не открывается");
+                            Changed();
+                        });
+                    }
+                    return S_OK;
+                }
+                if (slot < 0 || url == "about:blank") {
+                    return S_OK;
+                }
+                Live& live = live_[slot];
+                BOOL redirected = FALSE;
+                args->get_IsRedirected(&redirected);
+                if (!redirected || !live.loading) {
+                    live.since = GetTickCount64();
+                }
+                args->get_NavigationId(&live.navigation);
+                live.loading = true;
+                live.failed = false;
+                live.until = 0;
+                if (slot == page_ && host_ != nullptr) {
+                    SetTimer(host_, kBrowserLoadTimer, 33, nullptr);
+                    InvalidateBar();
                 }
                 return S_OK;
             })
@@ -1634,24 +1174,8 @@ void BrowserView::Arm(ICoreWebView2* view, ICoreWebView2Environment* opener) {
     if (SUCCEEDED(view->QueryInterface(IID_PPV_ARGS(four.put())))) {
         four->add_DownloadStarting(  // a file lands in Downloads only after the person says yes (the agent's page too)
             Microsoft::WRL::Callback<ICoreWebView2DownloadStartingEventHandler>(
-                [this](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args) {
-                    std::wstring name = L"(без имени)", from;
-                    wil::unique_cotaskmem_string path;
-                    if (SUCCEEDED(args->get_ResultFilePath(&path)) && path) {
-                        name = std::filesystem::path(path.get()).filename().wstring();
-                    }
-                    wil::com_ptr<ICoreWebView2DownloadOperation> operation;
-                    wil::unique_cotaskmem_string uri;
-                    if (SUCCEEDED(args->get_DownloadOperation(&operation)) && operation &&
-                        SUCCEEDED(operation->get_Uri(&uri)) && uri) {
-                        from = BookmarkHost(uri.get());
-                    }
-                    const std::wstring text = L"Сохранить файл в Загрузки?\n\n" + name +
-                                              (from.empty() ? L"" : L"\nс " + from);
-                    if (MessageBoxW(host_ != nullptr ? host_ : window_, text.c_str(), L"Загрузка из браузера",
-                                    MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) != IDYES) {
-                        args->put_Cancel(TRUE);
-                    }
+                [this](ICoreWebView2* sender, ICoreWebView2DownloadStartingEventArgs* args) {
+                    OnDownload(sender, args);
                     return S_OK;
                 })
                 .Get(),
@@ -1696,22 +1220,10 @@ void BrowserView::CreateExtra(size_t index) {
                            arrived.controller.reset();
                            return S_OK;
                        }
-                       arrived.controller->put_IsVisible(FALSE);
-                       if (const auto colored = arrived.controller.try_query<ICoreWebView2Controller2>()) {
-                           colored->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255, 0x12, 0x12, 0x13});
-                       }
-                       wil::com_ptr<ICoreWebView2Settings> settings;
-                       if (SUCCEEDED(arrived.view->get_Settings(settings.put()))) {
-                           settings->put_IsStatusBarEnabled(FALSE);
-                       }
-                       Arm(arrived.view.get(), environment_.get());
-                       WatchAddress(arrived.view.get());
+                       Adopt(arrived.controller.get(), arrived.view.get(), environment_.get());
                        const std::wstring first = std::exchange(arrived.pending, {});
                        arrived.view->Navigate(first.empty() ? L"about:blank" : first.c_str());
-                       LayoutPage();
-                       if (host_ != nullptr) {
-                           InvalidateRect(host_, nullptr, FALSE);
-                       }
+                       Changed();
                        return S_OK;
                    })
                    .Get());
@@ -1798,6 +1310,9 @@ void BrowserView::OpenPopup(ICoreWebView2NewWindowRequestedEventArgs* args, ICor
     const size_t index = extras_.size() - 1;
     const int slot = static_cast<int>(index) + 1;
     extras_[index].opening = true;
+    live_[slot] = {};
+    live_[slot].popup = true;
+    live_[slot].personal = opener == environment_.get();
     const HRESULT creating = environment->CreateCoreWebView2Controller(
         host_, Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                    [this, index, slot, deferral, request, environment](HRESULT created, ICoreWebView2Controller* controller) -> HRESULT {
@@ -1828,16 +1343,7 @@ void BrowserView::OpenPopup(ICoreWebView2NewWindowRequestedEventArgs* args, ICor
                            giveUp();
                            return S_OK;
                        }
-                       arrived.controller->put_IsVisible(FALSE);
-                       if (const auto colored = arrived.controller.try_query<ICoreWebView2Controller2>()) {
-                           colored->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255, 0x12, 0x12, 0x13});
-                       }
-                       wil::com_ptr<ICoreWebView2Settings> settings;
-                       if (SUCCEEDED(arrived.view->get_Settings(settings.put()))) {
-                           settings->put_IsStatusBarEnabled(FALSE);
-                       }
-                       Arm(arrived.view.get(), environment.get());
-                       WatchAddress(arrived.view.get());
+                       Adopt(arrived.controller.get(), arrived.view.get(), environment.get());
                        request->put_NewWindow(arrived.view.get());
                        request->put_Handled(TRUE);
                        deferral->Complete();
@@ -1846,10 +1352,7 @@ void BrowserView::OpenPopup(ICoreWebView2NewWindowRequestedEventArgs* args, ICor
                        } else {
                            ShowPage(slot);
                        }
-                       LayoutPage();
-                       if (host_ != nullptr) {
-                           InvalidateRect(host_, nullptr, FALSE);
-                       }
+                       Changed();
                        return S_OK;
                    })
                    .Get());
@@ -1888,6 +1391,8 @@ int BrowserView::AddPage() {
     EnsureHost();
     extras_.push_back({});
     const int slot = static_cast<int>(extras_.size());
+    live_[slot] = {};
+    live_[slot].personal = true;
     if (environment_) {
         CreateExtra(static_cast<size_t>(slot - 1));
     }
@@ -1896,27 +1401,25 @@ int BrowserView::AddPage() {
 }
 
 void BrowserView::ShowPage(int slot) {
-    if (slot < 0) {
-        slot = 0;
+    slot = (std::max)(slot, 0);
+    if (slot == page_) {
+        LayoutPage();
+        InvalidateBar();
+        return;
     }
-    const bool changed = slot != page_;
+    EndRename(true);
+    CloseSuggestions();
+    editing_ = false;
+    focusPage_ = false;
+    startSeen_ = -1;
+    startScroll_ = 0;
+    pressed_ = {};
+    dragging_ = dragged_ = false;
     page_ = slot;
-    LayoutPage();
-    InvalidateBar();
-    if (!changed || edit_ == nullptr) {
-        return;
+    if (const auto live = live_.find(slot); live != live_.end() && live->second.loading && host_ != nullptr) {
+        SetTimer(host_, kBrowserLoadTimer, 33, nullptr);
     }
-    ICoreWebView2* view = ActiveView();
-    if (view == nullptr) {
-        SetWindowTextW(edit_, Pending().c_str());
-        return;
-    }
-    wil::unique_cotaskmem_string source;
-    if (FAILED(view->get_Source(&source)) || source == nullptr || wcscmp(source.get(), L"about:blank") == 0) {
-        SetWindowTextW(edit_, L"");
-        return;
-    }
-    SetWindowTextW(edit_, source.get());
+    Changed();
 }
 
 void BrowserView::ClosePage(int slot) {
@@ -1927,6 +1430,10 @@ void BrowserView::ClosePage(int slot) {
     if (index >= extras_.size()) {
         return;
     }
+    DropQuestions(slot);
+    if (const auto live = live_.find(slot); live != live_.end() && live->second.personal && !live->second.popup) {
+        KeepClosed(closed_, PageAddress(slot));
+    }
     ExtraPage& page = extras_[index];
     page.closed = true;
     if (page.controller) {
@@ -1935,8 +1442,9 @@ void BrowserView::ClosePage(int slot) {
     titles_.erase(page.view.get());  // keyed by the pointer: a later page may get the same address
     page.controller.reset();
     page.view.reset();
-    // Leave page_ on this slot. The next ShowPage sees the change and rewrites the address;
-    // zeroing it here would keep the closed page's URL on the tool's tab.
+    live_.erase(slot);
+    // Leave page_ on this slot. The next ShowPage sees the change and lays the bar out anew;
+    // zeroing it here would keep the closed page's address on the tool's tab.
 }
 
 }  // namespace aic

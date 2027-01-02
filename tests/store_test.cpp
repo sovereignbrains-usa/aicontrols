@@ -10,6 +10,7 @@
 
 #include "core/ask.h"
 #include "core/bookmarks.h"
+#include "core/browser_history.h"
 #include "core/chat_export.h"
 #include "core/journal.h"
 #include "core/store.h"
@@ -195,6 +196,97 @@ int main() {
                    aic::BookmarkName(L"", L"https://www.example.org/x") == L"example.org" &&
                    aic::BookmarkName(L"Очень длинное название страницы про всё на свете", L"https://a.b/").size() <= 25,
                "a page's short name");
+
+        // A list from a client that had fewer defaults: the new ones come once, and not what the person added himself.
+        const auto write = [&](const char* json) {
+            fs::remove_all(folder, error);
+            fs::create_directories(folder, error);
+            std::ofstream(folder / L"bookmarks.json", std::ios::binary) << json;
+        };
+        const auto has = [](const std::vector<aic::Bookmark>& list, std::wstring_view url) {
+            return std::ranges::count(list, url, &aic::Bookmark::url);
+        };
+        write(R"([{"name":"Claude","url":"https://claude.ai/"},{"name":"My hub","url":"https://github.com/orgs/a"}])");
+        auto kept = aic::LoadBookmarks();
+        Expect(kept.size() == 4 && has(kept, L"https://dash.cloudflare.com/") == 1 &&
+                   has(kept, L"https://drive.google.com/") == 1 && has(kept, L"https://github.com/") == 0 &&
+                   has(kept, L"https://chatgpt.com/") == 0,
+               "new defaults come into an old list, without what was there or removed");
+        std::erase_if(kept, [](const aic::Bookmark& b) { return b.name == L"Cloudflare"; });
+        aic::SaveBookmarks(kept);
+        Expect(aic::LoadBookmarks().size() == 3, "a removed default does not come back");
+        write(R"([{"name":"Google Диск","url":"https://accounts.google.com/v3/signin/identifier?hd=a&service=writely&flowName=GlifWebSignIn"},
+                  {"name":"Cloudflare","url":"https://www.cloudflare.com/"},{"name":"GitHub","url":"https://github.com/"}])");
+        kept = aic::LoadBookmarks();
+        Expect(kept.size() == 3 && kept.front().url == L"https://drive.google.com/",
+               "a bookmark made on a sign-in page leads to the site, and no default doubles it");
+        Expect(ReadAll(folder / L"bookmarks.json").find("accounts.google.com") == std::string::npos,
+               "the repaired address is saved");
+        Expect(aic::BookmarkAddress(L"https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmail.google.com%2Fmail%2F") ==
+                       L"https://mail.google.com/" &&
+                   aic::BookmarkAddress(L"https://github.com/login?return_to=%2Forgs%2Fa%3Fb%3Dc") == L"https://github.com/orgs/a" &&
+                   aic::BookmarkAddress(L"https://auth.openai.com/log-in") == L"https://auth.openai.com/log-in" &&
+                   aic::BookmarkAddress(L"https://example.org/a?next=https%3A%2F%2Fb.org%2F") ==
+                       L"https://example.org/a?next=https%3A%2F%2Fb.org%2F" &&
+                   aic::BookmarkAddress(L"https://github.com/login?return_to=%2F%2Fevil.org") ==
+                       L"https://github.com/login?return_to=%2F%2Fevil.org",
+               "what is kept when a sign-in page is marked");
+
+        // Where the person has been.
+        std::vector<aic::Visit> visits;
+        Expect(aic::NoteVisit(visits, L"https://habr.com/ru/articles/1/#comments", 10) &&
+                   aic::NoteVisit(visits, L"https://github.com/orgs/a", 20) &&
+                   aic::NoteVisit(visits, L"https://habr.com/ru/articles/1/", 30) && visits.size() == 2 &&
+                   visits.front().url == L"https://habr.com/ru/articles/1/" && visits.front().count == 2,
+               "a page visited again is one page, the newest");
+        Expect(aic::NameVisit(visits, L"https://habr.com/ru/articles/1/", L" Про память ") &&
+                   !aic::NameVisit(visits, L"https://habr.com/ru/articles/1/", L"Про память") &&
+                   visits.front().title == L"Про память",
+               "a visit gets its title");
+        for (const wchar_t* secret :
+             {L"https://a.org/cb?code=1", L"https://a.org/?x=1&access_token=2", L"https://a.org/reset?Token=3",
+              L"https://accounts.google.com/v3/signin", L"https://github.com/login/device", L"http://localhost:8080/x",
+              L"http://192.168.0.1/", L"https://user:pass@a.org/", L"about:blank", L"data:text/html,a",
+              L"https://www.startpage.com/sp/search?query=a"}) {
+            Expect(aic::HistoryAddress(secret).empty() && !aic::NoteVisit(visits, secret, 40), "not kept in the history");
+        }
+        Expect(aic::SaveHistory(visits) && aic::LoadHistory().size() == 2 && aic::LoadHistory().front().count == 2 &&
+                   aic::LoadHistory().front().title == L"Про память",
+               "the history read back");
+        for (int i = 0; i < 600; ++i) {
+            aic::NoteVisit(visits, L"https://a.org/" + std::to_wstring(i), 50 + i);
+        }
+        Expect(visits.size() == 500 && visits.front().url == L"https://a.org/599", "the history has a limit");
+        Expect(aic::SaveHistory({}) && !fs::exists(folder / L"browser-history.json"), "an emptied history leaves no file");
+
+        // What the address field makes of what is typed.
+        Expect(aic::ResolveAddress(L" github.com/orgs ") == L"https://github.com/orgs" &&
+                   aic::ResolveAddress(L"http://a.org") == L"http://a.org" &&
+                   aic::ResolveAddress(L"три кота") ==
+                       L"https://www.startpage.com/sp/search?query=%D1%82%D1%80%D0%B8%20%D0%BA%D0%BE%D1%82%D0%B0" &&
+                   !aic::LooksLikeAddress(L"3.14") && aic::LooksLikeAddress(L"8.8.8.8") && !aic::LooksLikeAddress(L"node.") &&
+                   aic::LooksLikeAddress(L"пример.рф") && !aic::LooksLikeAddress(L"me@a.org"),
+               "an address or a search");
+        visits = {{L"https://habr.com/ru/articles/1/", L"Про память", 9, 3}, {L"https://github.com/orgs/a", L"Люди", 2, 2}};
+        const std::vector<aic::Bookmark> two{{L"GitHub", L"https://github.com/"}, {L"Claude", L"https://claude.ai/"}};
+        auto offered = aic::Suggest(L"git", two, visits, 6);
+        Expect(offered.size() == 3 && offered[0].kind == aic::Suggestion::Kind::Search &&
+                   offered[1].kind == aic::Suggestion::Kind::Bookmark && offered[2].url == L"https://github.com/orgs/a",
+               "suggestions: the search itself, then bookmarks and pages");
+        offered = aic::Suggest(L"память habr", two, visits, 6);
+        Expect(offered.size() == 2 && offered[1].name == L"Про память", "every word counts, in the title or the address");
+        offered = aic::Suggest(L"github.com", two, visits, 6);
+        Expect(offered.size() == 2 && offered[0].kind == aic::Suggestion::Kind::Address, "the address itself is not offered twice");
+        Expect(aic::Suggest(L"  ", two, visits, 6).empty() && aic::Suggest(L"a", two, visits, 1).size() == 2, "as many as asked");
+        Expect(aic::CompleteHost(L"Gi", two, visits) == L"Github.com" && aic::CompleteHost(L"ha", two, visits) == L"habr.com" &&
+                   aic::CompleteHost(L"g", two, visits).empty() && aic::CompleteHost(L"github.com", two, visits).empty() &&
+                   aic::CompleteHost(L"git hub", two, visits).empty(),
+               "a host completed as it is typed");
+        const aic::ShownAddress shown = aic::ShowAddress(L"https://www.a.org/%D0%B3%D0%B4%20%2F?x=%D0%B3");
+        Expect(shown.host == L"a.org" && shown.rest == L"/гд%20%2F?x=г", "an address to read");
+        Expect(aic::ShowAddress(L"https://bank.com@evil.org/").host == L"evil.org" &&
+                   aic::ShowAddress(L"https://a.org/").rest.empty() && aic::ShowAddress(L"about:blank").host == L"about:blank",
+               "the host shown is where the page is");
         fs::remove_all(folder, error);
     }
     Expect(!aic::MoveSession(a, b, "chat-1"), "a chat that is not there is not moved");

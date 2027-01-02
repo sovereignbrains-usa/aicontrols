@@ -35,6 +35,7 @@ add_library(aic_core STATIC
   src/core/bookmarks.cpp
   src/core/bridge.cpp
   src/core/browser.cpp
+  src/core/browser_history.cpp
   src/core/chat_export.cpp
   src/core/cheap_ask.cpp
   src/core/claude_install.cpp
@@ -86,6 +87,8 @@ add_executable(aicontrols WIN32
   src/app/main.cpp
   src/app/chat_window.cpp
   src/app/browser_view.cpp
+  src/app/browser_chrome.cpp
+  src/app/browser_panels.cpp
   src/app/fonts.cpp
   src/app/popup_menu.cpp
   src/app/toast.cpp
