@@ -41,10 +41,13 @@ and show up as a line in the feed. One helper: `aicontrols:hand`, the same tools
 
 **Secrets** are name → value in one file, encrypted with DPAPI and bound to the Windows account.
 The model sees names only. Values are filled into the command (`env_secrets` or `{{secret:NAME}}`)
-and cut out of the output. The sidebar groups them: servers, SSH keys, subscriptions, GitHub, Google Drive, Cloudflare, Groq, home, other. A leaked name is marked.
+and cut out of the output. The padlock at the foot of the sidebar opens their column: servers, keys and tokens, subscriptions, with a search. A pasted key is recognised and named by itself;
+a server is an address (a whole `ssh` command will do) and a password, or none to use the keys; a click on it in the sidebar opens it in a terminal. A deleted secret can be returned for 15 seconds. A leaked name is marked.
 
 **Window**
-- On the left, «Чаты | Проекты»: search, how old a chat is, a model dot, a draft, delete into the trash with «Вернуть».
+- On the left, one list: the chats without a project, the projects with theirs, the servers. A section shows its newest chats and «Ещё N»; a title folds it.
+  Search goes through all of it. The mouse drags chats and projects into order, F2 renames. The pencil or `Ctrl+N` starts a chat without a project, `Ctrl+Shift+N` one in the open project.
+  A deleted chat has «Вернуть» on its row for a while, and then is in the archive: the box at the foot of the sidebar. There it can be read, searched, returned or erased for good.
 - A project is the folder its chats work in: «Общее», any folder, or a GitHub repository.
   A clone lands in `%USERPROFILE%\projects`. The token is the secret `GITHUB`. Claude’s memory is shared by every project.
 - Terminal and browser are the left column, opened from the header next to the sidebar. Terminal: PowerShell, ConPTY, tabs.

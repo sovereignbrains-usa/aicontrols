@@ -225,6 +225,9 @@ constexpr float kSlideTime = 220.f;    // ms
 // A chat deleted from the list keeps its row a while, "Вернуть" on it, instead of a question asked first.
 constexpr UINT_PTR kUndoTimer = 13;
 constexpr UINT kUndoTime = 5000;       // ms
+// A secret just deleted stays in its place with "Вернуть" for this long, its value only in memory.
+constexpr UINT_PTR kSecretTimer = 22;
+constexpr UINT kSecretUndoTime = 15000;  // ms
 // The wheel over the feed glides, it does not jump: a notch moves where the feed is going, the feed eases there.
 constexpr UINT_PTR kGlideTimer = 14;
 constexpr UINT kGlideFrame = 10;       // ms; a step goes by the time that passed, not by the tick
@@ -272,13 +275,14 @@ constexpr float kChipsBottom = 6.f;
 constexpr float kInputButton = 26.f;  // "+" and send
 constexpr float kRing = 20.f;
 constexpr float kUsageWidth = 380.f;
-constexpr float kPanelPad = 16.f;
-constexpr float kSecretRow = 46.f;
-constexpr float kFieldHeight = 34.f;
-constexpr float kSearchHeight = 30.f;  // the sidebar's search, with the projects' "+" at its right
-constexpr float kTabHeight = 32.f;  // the sidebar's switch between the general chats and the projects
-constexpr float kTabIcon = 1.1f;    // its marks' scale over the list's own (bigger, as they stand alone)
-constexpr float kSecretsNote = 40.f;
+constexpr float kSearchHeight = 30.f;  // the sidebar's search
+constexpr float kSideColumn = 380.f;   // the column beside the list: the secrets or the archive
+constexpr float kSideLeast = 280.f;    // ... in a narrow window
+constexpr float kSidePad = 12.f;
+constexpr float kSideBar = 46.f;  // its title's row
+constexpr float kSideLabel = 30.f;
+constexpr float kSideRowHeight = 44.f;
+constexpr float kFieldHeight = 32.f;
 constexpr float kUsageRow = 58.f;
 constexpr float kUsageNote = 24.f;  // Grok's popup: a line under its one bar
 constexpr float kUsageSpend = 44.f;  // the chat's own spend: two lines
@@ -292,13 +296,17 @@ constexpr float kTextMax = 220.f;
 constexpr float kButton = 26.f;
 constexpr float kTerminal = 480.f;  // the right column: PowerShell (as wide by default)
 constexpr float kMinTerminal = 300.f;
-constexpr float kMinSidebar = 230.f;  // narrower, the tabs, the account and the chat titles are cut to "…"
+constexpr float kMinSidebar = 230.f;  // narrower, the account and the chat titles are cut to "…"
 constexpr float kMaxSidebar = 480.f;
 constexpr uint32_t kTermFg = 0xd4d4d8;
 constexpr float kSidebar = 252.f;  // the left column: search, secrets, the chats
-constexpr float kHistoryRow = 34.f;  // a chat, or a project's head, in the sidebar
+constexpr float kHistoryRow = 34.f;  // any row of the sidebar's list: a chat, a project's head, a section's title
+constexpr float kCardGap = 10.f;  // over a section's title, within its row: the ground between two sections' cards
+constexpr size_t kChatsShown = 4;  // a section's newest chats; the rest wait behind "Ещё N" ...
+constexpr size_t kChatsWhole = 5;  // ... unless there are no more than this
 constexpr const wchar_t* kArchiveFolder = L"::archive";  // the sidebar's archive, not a folder on disk
-constexpr float kProjectIndent = 14.f;  // a project's chats under its head
+constexpr const wchar_t* kServersFold = L"::servers";    // the servers' section among the folded ones
+constexpr float kProjectIndent = 16.f;  // a project's chats under its head
 constexpr float kNavRow = 34.f;
 constexpr float kMinChat = 420.f;  // the chat never gets narrower than this: side panels give way first
 constexpr float kMinChatPreview = 400.f;  // ... but beside a preview it may be a strip
@@ -669,7 +677,10 @@ Limit Current(const Limit& limit) {
 }
 
 // The lists that scroll: each has a bar at its right edge to be dragged, and scrolls under the middle button.
-enum class Scroller { None, Feed, Sidebar, Secrets, Terminal, Journal, Input };
+enum class Scroller { None, Feed, Sidebar, Side, Terminal, Journal, Input };
+
+// What stands in the column beside the list.
+enum class SideView { None, Secrets, Archive };
 
 // A list's scrollbar as laid out now: the strip a press takes, the thumb in it, and where the list is, in its
 // own units (DIPs for the feed, rows or lines for the others).
@@ -706,7 +717,6 @@ enum class Target {
     TermAdd,
     TermScreen,
     PreviewWide,   // the preview over the window, or back
-    NewChat,
     Attach,
     Mic,  // voice input: record, then the words go into the input
     AttachmentChip,    // row: an index into the attachments; shows its remove button
@@ -717,22 +727,33 @@ enum class Target {
     UsageChip,
     Secrets,       // the sidebar's entry that opens the secrets
     Journal,       // ... and its bug beside it: the failures journal
-    SecretsClose,  // ... and the way back to the chats
-    SecretRow,     // row: an index into the secrets' names
-    SecretDelete,  // row: the same
+    Archive,       // ... and the box beside that: the deleted chats
+    SideClose,     // the column beside the list: its cross
+    SideField,     // row: a field of it, by SideFields' order
+    SecretAdd,
+    SecretKind,    // row: 0 a key or a token, 1 a server
+    SecretRow,     // row: an index into SecretLines(); a click opens its form
     SecretOpen,    // row: a server's: a terminal tab with ssh to it
+    SecretCopy,    // row: its name
+    SecretDelete,  // row: the same
+    SecretBack,    // row: the one just deleted
     SecretSave,
-    SecretEye,     // show or hide the value being typed
-    SecretCancel,  // leave editing a secret
+    SecretEye,     // show or hide the value
+    SecretCancel,
+    ArchiveRow,    // row: an index into archive_
+    ArchiveBack,   // row: the same
+    ArchiveErase,  // row: the same
     Send,
     HistoryRow,   // row: an index into the sidebar's rows: a chat
     DraftRow,     // row: the same: "Новый чат" left with a draft in it, opened again by a click
     ProjectRow,   // row: the same: a project's head (folds it or opens it)
-    ProjectNew,   // row: the same: "+" on the head, a new chat in that project
+    ProjectNew,   // row: the same: "+" on the head (the pencil on the chats' title), a new chat there
+    SectionRow,   // row: the same: a section's title (folds the chats, or the servers)
+    AddProject,   // row: the same: "+" on the projects' title, or the row that says so while there are none
+    ShowMore,     // row: the same: "Ещё N" under a section's newest chats
+    ServerRow,    // row: the same: a server, opened in the terminal
     ChatMore,     // row: the same: "⋯" on a chat under the pointer, its menu
     SearchClear,  // "×" in the search while it filters the list
-    SideTab,      // row: 0 the general chats, 1 the projects: what the list below shows
-    AddProject,   // "+" beside the search on the projects' tab: a folder or a GitHub repository (right click: their order)
     ModelRow,     // row: an index into the models
     GrokInstall,  // under the models, when grok.exe is not there: fetches it and signs in
     AutoToggle,   // "Auto" atop the models
@@ -758,6 +779,27 @@ struct Hit {
     size_t sub = 0;
     bool card = false;  // None on a file card's body (row: it)
     bool operator==(const Hit&) const = default;
+};
+
+struct SideItem {  // a line of the column's list as it is laid out now
+    enum class What { Header, Row };
+    What what = What::Row;
+    size_t index = 0;  // into SecretLines() or archive_
+    D2D1_RECT_F rect{};
+};
+
+struct SecretForm {  // a part that is not shown is empty
+    D2D1_RECT_F box{};
+    D2D1_RECT_F kindToken{};
+    D2D1_RECT_F kindServer{};
+    D2D1_RECT_F name{};
+    D2D1_RECT_F address{};
+    D2D1_RECT_F port{};
+    D2D1_RECT_F value{};
+    D2D1_RECT_F eye{};  // inside the value's field, at its right
+    D2D1_RECT_F note{};
+    D2D1_RECT_F save{};
+    D2D1_RECT_F cancel{};
 };
 
 // Every rectangle of the window for one client size, in DIPs.
@@ -786,18 +828,15 @@ struct Geometry {
     D2D1_RECT_F sideToggle{};   // the header's button that shows or hides the sidebar
     D2D1_RECT_F secrets{};     // the sidebar's entry for the secrets
     D2D1_RECT_F journal{};     // the bug left of it: the failures journal
-    D2D1_RECT_F panel{};       // the secrets view: the sidebar itself while it is open
-    D2D1_RECT_F panelClose{};
-    D2D1_RECT_F nameField{};
-    D2D1_RECT_F valueField{};
-    D2D1_RECT_F saveButton{};
-    D2D1_RECT_F secretEye{};     // inside the value field, at its right
-    D2D1_RECT_F secretCancel{};  // beside the save button while a secret is edited
-    float secretsTop = 0;  // the first secret's row
-    D2D1_RECT_F newItem{};  // the sidebar's "new chat" row
-    D2D1_RECT_F tabs{};     // the switch over the search: the general chats | the projects
-    std::array<D2D1_RECT_F, 2> sideTabs{};
-    D2D1_RECT_F addProject{};  // "+" at the right of the search, on the projects' tab
+    D2D1_RECT_F archive{};     // ... and the box left of that: the deleted chats
+    D2D1_RECT_F side{};        // the column beside the list: the secrets or the archive (empty when closed)
+    D2D1_RECT_F sideClose{};
+    D2D1_RECT_F sideFind{};
+    D2D1_RECT_F sideAdd{};
+    D2D1_RECT_F sideList{};    // what scrolls
+    float sideTotal = 0;       // ... and how high all of it is
+    std::vector<SideItem> sideItems;
+    SecretForm form;
     D2D1_RECT_F account{};  // the sidebar's account row, at the bottom
     std::array<D2D1_RECT_F, 3> links{};        // the connect screen's rows (in the middle of an empty chat)
     std::array<D2D1_RECT_F, 3> linkButtons{};  // ... each one's button at its right
@@ -1588,7 +1627,8 @@ private:
         return chosen;
     }
     void ShowTabMenu(size_t index, POINT screen);
-    void ShowSecretMenu(size_t index, POINT screen);
+    void ShowSecretMenu(std::string name, POINT screen);
+    void ShowArchiveMenu(std::string id, POINT screen, bool eraseOnly = false);
     void ShowAttachmentMenu(size_t index, POINT screen);
     void ShowTitleMenu(POINT screen);
     void ClearTerminalTab(size_t index);
@@ -1805,23 +1845,30 @@ private:
         std::wstring name;
         std::vector<SessionInfo> sessions;  // newest first, unless this folder was dragged
     };
-    static constexpr size_t kHead = SIZE_MAX;
-    static constexpr size_t kDraft = SIZE_MAX - 1;
-    struct SideRow {  // one row of the list: a project's head, or one of its chats
-        size_t project = 0;
-        // An index into its sessions; kHead: the project's own row; kDraft: the open chat, not saved yet (a new
-        // one): it shows which project it is in.
-        size_t session = kHead;
+    // One list (02.01.2027; it was two tabs, the chats | the projects): the general chats, the projects with theirs,
+    // the servers, each on its own card under a title. Every row is of one height, so the scrolling, the hit test
+    // and the dragging count in rows.
+    enum class Section { Chats, Projects, Servers, Archive };
+    static constexpr size_t kHead = SIZE_MAX;       // a project's own row
+    static constexpr size_t kDraft = SIZE_MAX - 1;  // a new chat, not saved yet: the open one, or one left with a draft
+    static constexpr size_t kTitle = SIZE_MAX - 2;  // a section's title
+    static constexpr size_t kMore = SIZE_MAX - 3;   // "Ещё N"
+    static constexpr size_t kOffer = SIZE_MAX - 4;  // "Добавить проект", while there are none
+    struct SideRow {
+        Section section = Section::Chats;
+        size_t project = SIZE_MAX;  // the general chats' title stands for their folder; SIZE_MAX: no folder's row
+        size_t session = kHead;     // an index into its sessions (a server: into servers_), or one of the above
     };
-    // The switch at the sidebar's top, as Claude's app has one between its modes: the general chats as a flat list,
-    // or the projects with theirs. It follows the open chat (SetWorkspace); a search looks through both.
-    bool projectsTab_ = false;
-    bool archiveOpen_ = false;  // the archive at the bottom of the list, folded until it is opened
+    struct Server {  // a secret "ssh user@host": a click opens its terminal
+        std::string name;
+        std::wstring title;
+        std::wstring address;
+        bool gone = false;  // deleted just now: a click returns it
+    };
+    std::vector<Server> servers_;
+    std::set<std::wstring> showAll_;  // the folders whose every chat is listed: "Ещё N" was clicked
     std::vector<ArchivedChat> archive_;  // parallel to the archive project's sessions
     std::optional<std::string> readingArchive_;  // the feed is an archived chat: nothing is sent
-    std::wstring NewChatFolder() const;  // where the top "new chat" starts one: the tab's place
-    void SetSideTab(bool projects);
-    bool ParkedIn(bool projects) const;  // a chat answering aside, in the tab that is not shown: its dot on the tab
     void RebuildRows();  // the rows again (the open chat changed), where the list was scrolled
     void ListChanged();  // in the background: the list again now, or once the pointer lets it go
     bool ListHeld() const;
@@ -1837,16 +1884,30 @@ private:
     void OpenArchived(const ArchivedChat& chat);  // the feed, read only
     void AppendHistory(bool grok, const std::vector<TranscriptEntry>& entries);
     void RestoreFromArchive(const std::string& id);
-    void PurgeFromArchive(const std::string& id, bool force);
+    bool PurgeFromArchive(const std::string& id, bool force);  // false: refused, or it did not work
     void PaintSidebar(const Geometry& g);
     static size_t SidebarRows(const Geometry& g);
     D2D1_RECT_F SideRowRect(const Geometry& g, size_t row) const;  // empty when it is scrolled out of view
-    static D2D1_RECT_F ProjectNewRect(const D2D1_RECT_F& head);
+    D2D1_RECT_F ProjectNewRect(size_t row, const D2D1_RECT_F& r) const;  // "+" or the pencil, at a head's or a title's end
+    void PaintCards(const Geometry& g);  // the ground under each section's rows
+    void PaintTitle(size_t row, const D2D1_RECT_F& r, bool hovered);
+    void PaintPlus(const D2D1_RECT_F& button, bool on);
+    void Chevron(D2D1_POINT_2F c, bool open, uint32_t color);
+    enum class Glyph { Layers, Rack, Pen, Prompt };
+    void SideGlyph(Glyph glyph, D2D1_POINT_2F c, uint32_t color);
+    bool PaintSignal(const Project& project, D2D1_POINT_2F c);  // a folded folder's chat answers aside, or waits
     D2D1_RECT_F ChatMoreRect(size_t row, const D2D1_RECT_F& r) const;
     static D2D1_RECT_F SearchClearRect(const Geometry& g);
     static std::wstring ChatAgents(const SessionInfo& session);  // "Claude", "Claude, затем Grok"…
     const SessionInfo* RowSession(size_t row) const;
-    const Project* RowProject(size_t row) const;
+    const Project* RowProject(size_t row) const;  // nullptr: not a folder's row (the servers, the projects' title)
+    std::wstring RowFolder(size_t row) const;     // ... its folder, "" for none
+    std::wstring FoldKey(size_t row) const;       // what the row folds, as closedProjects keeps it; "": nothing
+    std::optional<size_t> OpenRow() const;        // the open chat's row, a new one's too
+    std::vector<size_t> ProjectsInOrder() const;  // the general chats, the projects, the archive
+    bool KeptInSight(const Project& project, const SessionInfo& session) const;  // listed past the newest few
+    static bool IsServerSecret(const std::string& name);
+    Hit RowHit(const Geometry& g, size_t row, float x, float y) const;  // what a row answers to at a point of it
     std::optional<size_t> RevealChat(const std::wstring& folder, const std::string& id);  // its row, made visible
     void SetSidebarOpen(bool open);
     void ShowSidebarBesideTerminal(bool show);
@@ -1859,6 +1920,8 @@ private:
     void OnSearchChar(wchar_t c);
     bool ProjectFolded(const std::wstring& folder) const;
     void ToggleProject(size_t row);
+    void ShowMore(size_t row);
+    void ShowAddProject(size_t row);
     void ShowProjectMenu(size_t row, POINT screen);
     void RemoveProject(const std::wstring& folder);
     static std::wstring ProjectName(const std::wstring& folder);
@@ -1881,24 +1944,56 @@ private:
     void StopPan();
     void PanStep();
 
-    // The secrets view: names and masked values, delete, and a form to add or replace one.
+    // The column beside the list: the secrets, with a form to add or change one, or the archive.
     static LRESULT CALLBACK SecretEditProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id,
                                            DWORD_PTR self);
     static LRESULT CALLBACK RevealProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
     HWND CreateSecretField(bool password, const wchar_t* hint);
-    void SetSecretsOpen(bool open);
+    void SetSide(SideView view);
+    void GiveListRoom();
+    void LayoutSide(Geometry& g) const;
+    float PlaceSideItems(Geometry& g, float top) const;
+    float PlaceSecretForm(Geometry& g, float top) const;
+    std::array<std::pair<HWND, D2D1_RECT_F>, 5> SideFields(const Geometry& g) const;
+    bool IsSideField(HWND field) const;
     void PlaceSecretFields();
+    void RevealInSide(const D2D1_RECT_F& rect);
+    static D2D1_RECT_F SideMini(const D2D1_RECT_F& row, size_t n);
+    Hit SideHit(const Geometry& g, float x, float y) const;
+    void OnSideKey(WPARAM key, HWND from);
+    void SideFieldChanged(HWND field);
+    void GuessFromValue();
+    void ResetSecretForm();
+    void CloseSecretForm();
+    void OpenSecretForm(bool server);
+    void SetFormKind(bool server);
+    void SetFormHints();
+    void EditSecret(std::string name);
+    void LoadStoredValue();
+    struct FormState {
+        std::string name;   // what it would be stored under; empty: nothing yet
+        std::wstring note;  // the line under the fields
+        std::wstring go;    // the button
+        bool ready = false;
+    };
+    FormState FormSays() const;
     void SubmitSecret();
-    void EditSecret(const std::string& name);
-    void CancelSecretEdit();
+    bool SaveSecretTitle(const std::string& from, const std::string& to, const std::string& title);
     void SetShowValue(bool show);
     void SyncReveal();    // the popup that paints the revealed value, kept out of screenshots
     void PaintReveal(HDC dc);
-    void DeleteSecret(const std::string& name);
+    void DeleteSecret(std::string name);
+    void BringSecretBack();
+    void ForgetGoneSecret();
+    void CopySecretName(const std::string& name);
+    static std::wstring ArchiveProject(const ArchivedChat& chat);
+    enum class Mini { Close, Bin, Copy, Open, Back };
+    void PaintSide(const Geometry& g);
+    void PaintSideField(const D2D1_RECT_F& slot, HWND field);
+    void PaintMini(Mini icon, const D2D1_RECT_F& rect, bool on);
     void PaintSecrets(const Geometry& g);
-    static D2D1_RECT_F SecretRowRect(const Geometry& g, size_t index);
-    static D2D1_RECT_F SecretDeleteRect(const D2D1_RECT_F& row);
-    static D2D1_RECT_F SecretOpenRect(const D2D1_RECT_F& row);
+    void PaintSecretForm(const Geometry& g);
+    void PaintArchive(const Geometry& g);
     // The secrets view's rows. A heading's text is in name; a secret keeps its storage name and a display face.
     struct SecretLine {
         bool header = false;
@@ -1906,10 +2001,10 @@ private:
         std::string title;
         std::string hint;
         bool leaked = false;
+        bool gone = false;  // deleted just now
     };
     std::vector<SecretLine> SecretLines() const;
     void OpenServerTab(const std::string& server);
-    static size_t SecretRowsFit(const Geometry& g);
     // A list that is longer than its room: the first row shown is kept within the list.
     static size_t ClampFirst(size_t first, size_t total, size_t rows) { return total > rows ? std::min(first, total - rows) : 0; }
     std::wstring FieldText(HWND field) const;
@@ -2018,13 +2113,13 @@ private:
     void NudgeSelection(int dir);  // left: to the project, or fold it; right: unfold, then its first chat
     void JumpProject(int delta);
     void ShowSideRow(size_t row);
-    bool RowSelectable(size_t row) const;  // a project head or a saved chat; not the section label, not the new chat
+    bool RowSelectable(size_t row) const;  // everything but a title that does not fold
     void OpenSession(size_t row);
     void OpenChat(std::wstring folder, SessionInfo session);  // copies: the lists are made again on the way
     void StepChat(int delta);     // Alt+Up/Down: the newer or older chat of this project
     void StepProject(int delta);  // Alt+Left/Right: the project above or below, its newest chat
     void RevealOpened();
-    void ShowProjectOrderMenu();
+    void ShowProjectOrderMenu(POINT screen);
     void SetProjectOrder(ProjectOrder order);
     void MoveProject(const std::wstring& folder, int delta);
     const wchar_t* ProjectOrderWord() const;
@@ -2043,7 +2138,15 @@ private:
     void SetChatOrder(const std::wstring& folder, std::vector<std::string> ids);
     void ReorderProjects(size_t self, size_t slot);
     void ReorderChats(size_t project, size_t self, size_t slot);
-    void MoveChatByDrag(std::wstring from, SessionInfo session, std::wstring to, size_t slot);
+    struct DropPlace {  // among the chats that are listed: the one it lands before, the one it lands after
+        std::string before;
+        std::string after;
+    };
+    DropPlace PlaceOfDrop(const std::vector<size_t>& peers, size_t slot) const;
+    static std::vector<std::string> DroppedOrder(const std::vector<SessionInfo>& sessions, const std::string& id,
+                                                 const DropPlace& drop);
+    void ShowDropped(const std::wstring& folder, const std::string& id);
+    void MoveChatByDrag(std::wstring from, SessionInfo session, std::wstring to, DropPlace drop);
 
     void IndexModels();
     const Json* CurrentModel() const;
@@ -2298,10 +2401,25 @@ private:
     bool sidebarOpen_ = true;
     bool sidebarWithTerm_ = false;  // the sidebar was brought up beside an open terminal or browser, not in its place
     bool searchFocus_ = false;  // typing goes to the sidebar's search (drawn here, no caret)
-    bool secretsOpen_ = false;  // the sidebar shows the secrets instead of the chats
+    SideView side_ = SideView::None;  // the column beside the list
+    std::wstring sideQuery_;          // what is looked for in it
+    float sideScroll_ = 0;            // DIPs
+    bool secretForm_ = false;         // the form is open: for a new secret, or in place of editingSecret_'s row
+    bool formServer_ = false;
     std::string editingSecret_;  // the secret the form holds (its old name: renaming replaces it); empty: a new one
+    bool valueLoaded_ = false;   // its stored value was brought into the field by the eye
+    bool valueInView_ = false;   // the value's field is not cut by the list's edge: its letters may be shown
+    std::wstring formGuess_;     // whose the pasted value looks to be
+    struct GoneSecret {
+        std::string name;
+        std::string value;
+    };
+    std::optional<GoneSecret> goneSecret_;  // deleted just now, until kSecretTimer
     bool showValue_ = false;  // the eye is open: the letters are in the capture-excluded popup, the field stays dots
-    HWND nameEdit_ = nullptr;  // the panel's two fields; hidden while it is closed
+    HWND sideFind_ = nullptr;  // the column's fields; hidden while their slots are empty
+    HWND nameEdit_ = nullptr;
+    HWND addressEdit_ = nullptr;
+    HWND portEdit_ = nullptr;
     HWND valueEdit_ = nullptr;  // password field: its own paint is always dots, a cross-thread read gets nothing
     HWND reveal_ = nullptr;    // owned popup over the value field while the eye is open
     bool revealExcluded_ = false;  // that popup accepted WDA_EXCLUDEFROMCAPTURE
@@ -2334,6 +2452,8 @@ private:
     wil::com_ptr<IDWriteTextFormat> badge_;
     wil::com_ptr<IDWriteTextFormat> greeting_;
     wil::com_ptr<IDWriteTextFormat> small_;  // wrapping, left-aligned notes
+    wil::com_ptr<IDWriteTextFormat> smallLine_;  // ... of one line
+    wil::com_ptr<IDWriteTextFormat> sideTitle_;
     wil::com_ptr<IDWriteTextFormat> mono_;
     // Code as typed: JetBrains Mono joins == into ═ and >= into ≥ (calt), which reads as a different command.
     wil::com_ptr<IDWriteTypography> literal_;
@@ -2379,7 +2499,6 @@ private:
     std::vector<SideRow> rows_;
     std::wstring searchText_;
     size_t firstRow_ = 0;
-    size_t secretsFirst_ = 0;  // the first secret shown when they do not all fit
     float wheelRemainder_ = 0;  // wheel movement not yet worth a whole row
     std::wstring tipText_;      // the hint for what is under the pointer ("" for nothing)
     HWND tip_ = nullptr;        // ... shown in a window of its own, made when first needed
@@ -2517,7 +2636,6 @@ int ChatWindow::Run(int show) {
     if (std::error_code error; !settings_.workspace.empty() && std::filesystem::is_directory(settings_.workspace, error)) {
         workspace_ = settings_.workspace;  // the project chosen last time
     }
-    projectsTab_ = workspace_ != DefaultWorkspace();
     folderName_ = ProjectName(workspace_);
     runner_->tools.SetCwd(workspace_);
     if (settings_.sidebarWidth > 0) {
@@ -2556,6 +2674,8 @@ int ChatWindow::Run(int show) {
     badge_ = MakeFormat(kTextFont, 11.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, true);
     greeting_ = MakeFormat(kDisplayFont, 22.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, false);
     small_ = MakeFormat(kTextFont, 12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, false);
+    smallLine_ = MakeFormat(kTextFont, 12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    sideTitle_ = MakeFormat(kTextFont, 14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, true);
     mono_ = MakeFormat(kMonoFont, 12.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, false);
     literal_.reset();
     if (SUCCEEDED(dwrite_->CreateTypography(literal_.put()))) {
@@ -3109,7 +3229,7 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
         }
         break;
     case WM_CTLCOLOREDIT:
-        if (const auto field = reinterpret_cast<HWND>(lParam); field == nameEdit_ || field == valueEdit_) {
+        if (const auto field = reinterpret_cast<HWND>(lParam); IsSideField(field)) {
             const auto dc = reinterpret_cast<HDC>(wParam);
             SetTextColor(dc, ToColorRef(kPrimary));
             SetBkColor(dc, ToColorRef(kRaised));
@@ -3217,21 +3337,9 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
     case kTermExit:
         OnTermExit(wParam, static_cast<DWORD>(lParam));
         return 0;
-    case kSecretKey: {
-        const auto from = reinterpret_cast<HWND>(lParam);
-        if (wParam == VK_ESCAPE) {
-            if (!editingSecret_.empty()) {
-                CancelSecretEdit();
-            } else {
-                SetSecretsOpen(false);
-            }
-        } else if (wParam == VK_TAB || (wParam == VK_RETURN && from == nameEdit_)) {
-            SetFocus(from == nameEdit_ ? valueEdit_ : nameEdit_);
-        } else {
-            SubmitSecret();
-        }
+    case kSecretKey:
+        OnSideKey(wParam, reinterpret_cast<HWND>(lParam));
         return 0;
-    }
     case WM_DROPFILES: {
         const auto drop = reinterpret_cast<HDROP>(wParam);
         const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
@@ -3322,7 +3430,8 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
             // Whole pixels: a fractional edge antialiased a seam just left of the boundary, and the text jumped
             // on its own grid (02.11.2026, his: holes left of the edge, the picture steps as it moves left).
             if (dragging_ == Target::SplitSidebar) {
-                const float most = std::max(kMinSidebar, g.width - MinChat() - (terminalOpen_ ? kMinTerminal : 0.f));
+                const float most = std::max(kMinSidebar, g.width - MinChat() - (terminalOpen_ ? kMinTerminal : 0.f) -
+                                                             (g.side.right - g.side.left));
                 sidebarWidth_ = SnapDip(std::clamp(at.x, kMinSidebar, std::min(kMaxSidebar, most)));
             } else {  // the terminal's width is its own: from its left edge, which a sidebar beside it pushes right
                 const float most = std::max(kMinTerminal, g.width - MinChat() - g.term.left);
@@ -3386,8 +3495,9 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
     case WM_SETCURSOR:
         if (LOWORD(lParam) == HTCLIENT && reinterpret_cast<HWND>(wParam) == hwnd_) {
             const bool clickable = hover_.target != Target::None && hover_.target != Target::InsidePopup &&
-                                   hover_.target != Target::TermScreen && hover_.target != Target::ScrollBar;
-            bool text = hover_.target == Target::TermScreen && !JournalShown();
+                                   hover_.target != Target::TermScreen && hover_.target != Target::ScrollBar &&
+                                   hover_.target != Target::SideField;
+            bool text = (hover_.target == Target::TermScreen && !JournalShown()) || hover_.target == Target::SideField;
             bool link = false;
             if (hover_.target == Target::None && popup_ == Popup::None && HasConversation()) {  // over the feed: text
                 POINT cursor{};
@@ -3588,13 +3698,9 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
             } else {
                 ScrollTerminal(-static_cast<long long>(std::lround(steps * 3)));
             }
-        } else if (popup_ == Popup::None && secretsOpen_ && Inside(g.panel, ToDip(at.x), ToDip(at.y))) {
-            const auto moved = static_cast<long long>(secretsFirst_) + wholeRows(2.f);
-            secretsFirst_ = ClampFirst(static_cast<size_t>(std::max<long long>(moved, 0)), SecretLines().size(),
-                                       SecretRowsFit(g));
-            hover_ = HitTest(ToDip(at.x), ToDip(at.y));  // the rows moved under the pointer
-            Refresh();
-        } else if (popup_ == Popup::None && !secretsOpen_ && Inside(g.sidebar, ToDip(at.x), ToDip(at.y))) {
+        } else if (popup_ == Popup::None && Inside(g.side, ToDip(at.x), ToDip(at.y))) {
+            ScrollTo(Scroller::Side, sideScroll_ + steps * 64.f);
+        } else if (popup_ == Popup::None && Inside(g.sidebar, ToDip(at.x), ToDip(at.y))) {
             const auto moved = static_cast<long long>(firstRow_) + wholeRows(3.f);
             firstRow_ = ClampFirst(static_cast<size_t>(std::max<long long>(moved, 0)), rows_.size(), SidebarRows(g));
             hover_ = HitTest(ToDip(at.x), ToDip(at.y));
@@ -3706,31 +3812,21 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
             case Target::DraftRow:
                 ShowDraftMenu(hit.row, screen);
                 return 0;
+            case Target::SectionRow:
+            case Target::AddProject:
+                if (rows_[hit.row].section == Section::Projects) {  // the projects' title: how they are ordered
+                    ShowProjectOrderMenu(screen);
+                } else {
+                    ShowProjectMenu(hit.row, screen);  // the general chats' title, as a project's head
+                }
+                return 0;
             case Target::ProjectRow:
             case Target::ProjectNew:
                 ShowProjectMenu(hit.row, screen);
                 return 0;
-            case Target::AddProject:
-                ShowProjectOrderMenu();
-                return 0;
-            case Target::SideTab:  // the projects' tab: how they are ordered. The chats' tab: review the general ones.
-                if (hit.row == 1) {
-                    ShowProjectOrderMenu();
-                } else if (hit.row == 0) {
-                    wil::unique_hmenu menu(CreatePopupMenu());
-                    constexpr UINT kReview = 1, kSweep = 2;
-                    AppendMenuW(menu.get(), MF_STRING, kReview, L"Разобрать хвост");
-                    AppendMenuW(menu.get(), MF_STRING, kSweep, L"Убрать разобранные");
-                    switch (Menu(menu.get(), screen)) {
-                    case kReview:
-                        ReviewTail(DefaultWorkspace());
-                        break;
-                    case kSweep:
-                        ArchiveReviewed(DefaultWorkspace());
-                        break;
-                    default:
-                        break;
-                    }
+            case Target::ServerRow:  // the server's secret: the same menu as in the secrets
+                if (const Server server = servers_[rows_[hit.row].session]; !server.gone) {
+                    ShowSecretMenu(server.name, screen);
                 }
                 return 0;
             case Target::TermTab:
@@ -3739,8 +3835,18 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
                 return 0;
             case Target::SecretRow:
             case Target::SecretDelete:
+            case Target::SecretCopy:
             case Target::SecretOpen:
-                ShowSecretMenu(hit.row, screen);
+                if (const std::vector<SecretLine> lines = SecretLines(); hit.row < lines.size()) {
+                    ShowSecretMenu(lines[hit.row].name, screen);
+                }
+                return 0;
+            case Target::ArchiveRow:
+            case Target::ArchiveBack:
+            case Target::ArchiveErase:
+                if (hit.row < archive_.size()) {
+                    ShowArchiveMenu(archive_[hit.row].id, screen);
+                }
                 return 0;
             case Target::AttachmentChip:
             case Target::RemoveAttachment:
@@ -3753,6 +3859,9 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
                 ShowAccountMenu();
                 return 0;
             case Target::None:
+                if (Inside(g.side, at.x, at.y)) {
+                    return 0;
+                }
                 break;
             default:
                 return 0;  // a button: its left click is what it does
@@ -3764,7 +3873,7 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
             }
             if (at.y < kHeader && at.x > titleMenuLeft && at.x < titleMenuRight) {
                 ShowTitleMenu(screen);  // the chat's title
-            } else if (!secretsOpen_ && Inside(g.sidebar, at.x, at.y)) {
+            } else if (Inside(g.sidebar, at.x, at.y)) {
                 ShowTitleMenu(screen);  // the empty part of the chats' list: the same "new chat"
             } else if (Inside(g.box, at.x, at.y)) {
                 ShowInputMenu(screen);  // the padding of the input card
@@ -3874,6 +3983,12 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
                 RefreshSessions();
             }
             Refresh();
+        } else if (wParam == kSecretTimer) {  // its time to be returned is up
+            ForgetGoneSecret();
+            hover_ = {};
+            RebuildRows();
+            PlaceSecretFields();
+            Refresh();
         } else if (wParam == kGlideTimer) {
             GlideStep();
         } else if (wParam == kMeasureTimer) {
@@ -3964,6 +4079,7 @@ LRESULT ChatWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_DESTROY:
+        ForgetGoneSecret();
         OnRemindersChanged({});
         StopAlarm();
         if (ownerExcluded_) {
@@ -4219,9 +4335,24 @@ void ChatWindow::OnClick(float x, float y) {
         FilterSessions();
         Refresh();
         break;
-    case Target::SideTab:
-        SetSideTab(hit.row == 1);
+    case Target::SectionRow:
+        ToggleProject(hit.row);
         keepFocus = true;
+        break;
+    case Target::ShowMore:
+        ShowMore(hit.row);
+        keepFocus = true;
+        break;
+    case Target::ServerRow:
+        if (hit.row < rows_.size() && rows_[hit.row].session < servers_.size()) {
+            const Server server = servers_[rows_[hit.row].session];
+            if (server.gone) {
+                BringSecretBack();
+            } else {
+                OpenServerTab(server.name.substr(4));
+            }
+            keepFocus = true;
+        }
         break;
     case Target::HistoryRow:
         OpenSession(hit.row);
@@ -4244,17 +4375,17 @@ void ChatWindow::OnClick(float x, float y) {
         break;
     case Target::ProjectNew:
         if (const Project* project = RowProject(hit.row)) {
-            NewChatIn(std::wstring(project->folder));
+            const std::wstring folder = project->folder;
+            if (ProjectFolded(folder)) {  // its row is to be seen
+                ToggleProject(hit.row);
+            }
+            NewChatIn(folder);
         }
         break;
-    case Target::AddProject: {
-        const Geometry g = Layout();
-        POINT screen{ToPx(g.addProject.left), ToPx(g.addProject.bottom + 4.f)};
-        ClientToScreen(hwnd_, &screen);
-        ShowFolderMenu(screen);
+    case Target::AddProject:
+        ShowAddProject(hit.row);
         keepFocus = true;
         break;
-    }
     case Target::ModelChip:
         OpenPopup(Popup::Models);
         break;
@@ -4268,53 +4399,88 @@ void ChatWindow::OnClick(float x, float y) {
         OpenPopup(Popup::Usage);
         break;
     case Target::Secrets:
-        SetSecretsOpen(true);
-        keepFocus = true;
+    case Target::Archive: {  // each opens its column, and puts it away again
+        const SideView view = hit.target == Target::Secrets ? SideView::Secrets : SideView::Archive;
+        SetSide(side_ == view ? SideView::None : view);
+        keepFocus = side_ != SideView::None;
         break;
+    }
     case Target::Journal:
         OpenJournal();
         break;
-    case Target::SecretsClose:
-        SetSecretsOpen(false);
+    case Target::SideClose:
+        SetSide(SideView::None);
         break;
-    case Target::SecretRow: {  // edit a secret: its name and value go into the form
+    case Target::SideField:  // beside the field itself, in its slot
+        SetFocus(SideFields(Layout())[hit.row].first);
+        keepFocus = true;
+        break;
+    case Target::SecretAdd:
+        OpenSecretForm(secretForm_ && editingSecret_.empty() && formServer_);
+        keepFocus = true;
+        break;
+    case Target::SecretKind:
+        SetFormKind(hit.row == 1);
+        keepFocus = true;
+        break;
+    case Target::SecretRow:
+    case Target::SecretOpen:
+    case Target::SecretCopy:
+    case Target::SecretDelete: {
         const std::vector<SecretLine> lines = SecretLines();
-        if (hit.row < lines.size() && !lines[hit.row].header) {
-            EditSecret(lines[hit.row].name);
-            keepFocus = true;
+        keepFocus = true;
+        if (hit.row >= lines.size() || lines[hit.row].header) {
+            break;
+        }
+        const std::string& name = lines[hit.row].name;
+        if (hit.target == Target::SecretRow) {
+            EditSecret(name);
+        } else if (hit.target == Target::SecretOpen) {
+            OpenServerTab(name.substr(4));
+        } else if (hit.target == Target::SecretCopy) {
+            CopySecretName(name);
+        } else {
+            DeleteSecret(name);
         }
         break;
     }
-    case Target::SecretOpen: {
-        const std::vector<SecretLine> lines = SecretLines();
-        if (hit.row < lines.size() && !lines[hit.row].header) {
-            OpenServerTab(lines[hit.row].name.substr(4));
-        }
+    case Target::SecretBack:
+        BringSecretBack();
+        keepFocus = true;
         break;
-    }
     case Target::SecretEye:
+        if (!showValue_) {
+            LoadStoredValue();
+        }
         SetShowValue(!showValue_);
         SetFocus(valueEdit_);
         keepFocus = true;
         break;
     case Target::SecretCancel:
-        CancelSecretEdit();
+        CloseSecretForm();
         keepFocus = true;
         break;
-    case Target::SecretDelete: {
-        const std::vector<SecretLine> lines = SecretLines();
-        if (hit.row < lines.size() && !lines[hit.row].header) {
-            DeleteSecret(lines[hit.row].name);
-        }
-        keepFocus = true;
-        break;
-    }
     case Target::SecretSave:
         SubmitSecret();
         keepFocus = true;
         break;
-    case Target::NewChat:  // in the tab's own place: the open project on the projects' tab, else the general chat
-        NewChatIn(NewChatFolder());
+    case Target::ArchiveRow:
+        if (hit.row < archive_.size()) {
+            OpenArchived(ArchivedChat(archive_[hit.row]));
+        }
+        break;
+    case Target::ArchiveBack:
+        if (hit.row < archive_.size()) {
+            RestoreFromArchive(std::string(archive_[hit.row].id));
+        }
+        break;
+    case Target::ArchiveErase:  // there is no way back from it: asked for once more, where the pointer is
+        if (hit.row < archive_.size()) {
+            POINT screen{};
+            GetCursorPos(&screen);
+            ShowArchiveMenu(archive_[hit.row].id, screen, true);
+        }
+        keepFocus = true;
         break;
     case Target::Attach:
         PickFiles();
@@ -4417,12 +4583,9 @@ void ChatWindow::OnPopupChar(wchar_t c) {
 }
 
 void ChatWindow::OnCommand(WPARAM wParam, LPARAM lParam) {
-    if (const auto from = reinterpret_cast<HWND>(lParam); from == nameEdit_ || from == valueEdit_) {
+    if (const auto from = reinterpret_cast<HWND>(lParam); IsSideField(from)) {
         if (HIWORD(wParam) == EN_CHANGE) {
-            Refresh();  // the button says "add" or "update" by the name
-            if (from == valueEdit_) {
-                SyncReveal();  // typing with the eye open: the popup shows the new letters
-            }
+            SideFieldChanged(from);
         }
         return;
     }
@@ -4484,8 +4647,8 @@ LRESULT ChatWindow::OnInputFilter(const MSGFILTER& filter) {
             Refresh();
             return 1;
         }
-        if (filter.wParam == 'N' && control) {  // the top "new chat"
-            NewChatIn(NewChatFolder());
+        if (filter.wParam == 'N' && control) {  // the pencil's: a general chat; with Shift, one in the open chat's project
+            NewChatIn(shift ? std::wstring(workspace_) : DefaultWorkspace());
             return 1;
         }
         if (filter.wParam == 'B' && control) {  // the sidebar in and out
@@ -4497,14 +4660,9 @@ LRESULT ChatWindow::OnInputFilter(const MSGFILTER& filter) {
             return 1;
         }
         if (filter.wParam == VK_F2) {  // the open chat's name, in its row (one not saved yet has none to change)
-            if (!searchText_.empty()) {
-                searchText_.clear();
-                FilterSessions();
-            }
-            for (size_t row = 0; row < rows_.size(); ++row) {
-                const SessionInfo* session = RowSession(row);
-                if (session != nullptr && IsOpenChat(projects_[rows_[row].project].folder, *session)) {
-                    BeginRename(Rename::Chat, row);
+            if (const std::string open = OpenId(); !open.empty()) {
+                if (const auto row = RevealChat(workspace_, open)) {
+                    BeginRename(Rename::Chat, *row);
                     return 1;
                 }
             }
@@ -4551,10 +4709,19 @@ Geometry ChatWindow::Layout() const {
     // chats come back when it closes. Asked for with the terminal open, the sidebar stands left of it and the
     // terminal keeps its width, moved right (the chat gives way, down to its least).
     const float sidebarRoom = std::max(0.f, g.width - MinChat() - (terminalOpen_ && sidebarWithTerm_ ? kMinTerminal : 0.f));
-    const float sidebarWidth = SidebarShown() ? SnapDip(std::min(sidebarWidth_, sidebarRoom)) : 0.f;
+    float sidebarWidth = SidebarShown() ? SnapDip(std::min(sidebarWidth_, sidebarRoom)) : 0.f;
+    float sideWidth = 0.f;
+    if (side_ != SideView::None && SidebarShown()) {  // its column: beside the list, or in its place where both do not fit
+        const float room = g.width - MinChat() - (terminalOpen_ ? kMinTerminal : 0.f);
+        if (room - sidebarWidth < kSideColumn) {
+            sidebarWidth = 0.f;
+        }
+        sideWidth = SnapDip(ClampTo(room - sidebarWidth, kSideLeast, kSideColumn));
+    }
+    const float panels = sidebarWidth + sideWidth;
     const float termWidth =
-        terminalOpen_ ? SnapDip(std::min(terminalWidth_, std::max(0.f, g.width - MinChat() - sidebarWidth))) : 0.f;
-    const float termRight = sidebarWidth + termWidth;
+        terminalOpen_ ? SnapDip(std::min(terminalWidth_, std::max(0.f, g.width - MinChat() - panels))) : 0.f;
+    const float termRight = panels + termWidth;
     g.areaLeft = termRight;
     if (sidebarWidth > 0) {
         g.splitSidebar = D2D1::RectF(sidebarWidth - 3, kHeader, sidebarWidth + 4, g.height);
@@ -4666,21 +4833,14 @@ Geometry ChatWindow::Layout() const {
 
     if (sidebarWidth > 0) {
         g.sidebar = D2D1::RectF(0, kHeader, sidebarWidth, g.height);
-        g.tabs = D2D1::RectF(10, kHeader + 6, sidebarWidth - 10, kHeader + 6 + kTabHeight);
-        const float tabMiddle = (g.tabs.left + g.tabs.right) / 2;
-        g.sideTabs[0] = D2D1::RectF(g.tabs.left + 4, g.tabs.top + 4, tabMiddle, g.tabs.bottom - 4);
-        g.sideTabs[1] = D2D1::RectF(tabMiddle, g.tabs.top + 4, g.tabs.right - 4, g.tabs.bottom - 4);
-        g.search = D2D1::RectF(10, g.tabs.bottom + 6, sidebarWidth - 10, g.tabs.bottom + 6 + kSearchHeight);
-        // The button before the search: a new chat; on the projects' tab, a new project (the other is not there).
-        const D2D1_RECT_F lead = D2D1::RectF(g.search.left, g.search.top, g.search.left + kSearchHeight, g.search.bottom);
-        (projectsTab_ ? g.addProject : g.newItem) = lead;
-        g.search.left = lead.right + 6;
-        // At the bottom, the settings' end: the secrets over the account.
-        // The account's row with the secrets' padlock at its right end, as Claude's app keeps its small button there.
+        g.search = D2D1::RectF(6, kHeader + 6, sidebarWidth - 6, kHeader + 6 + kSearchHeight);
+        // At the bottom the account's row, and at its right end what is opened beside the chats: the archive, the
+        // failures journal, the secrets.
         g.secrets = D2D1::RectF(sidebarWidth - 6 - 34, g.height - 6 - 34, sidebarWidth - 6, g.height - 6);
         g.journal = D2D1::RectF(g.secrets.left - 2 - 34, g.secrets.top, g.secrets.left - 2, g.secrets.bottom);
-        g.account = D2D1::RectF(6, g.secrets.top, g.journal.left - 2, g.secrets.bottom);
-        g.listTop = g.search.bottom + 6;
+        g.archive = D2D1::RectF(g.journal.left - 2 - 34, g.secrets.top, g.journal.left - 2, g.secrets.bottom);
+        g.account = D2D1::RectF(6, g.secrets.top, g.archive.left - 2, g.secrets.bottom);
+        g.listTop = g.search.bottom - 2;  // the first title has its gap over it
         g.listBottom = g.account.top - 10;
         if (update_) {
             g.update = D2D1::RectF(10, g.account.top - 10 - 34, sidebarWidth - 10, g.account.top - 10);
@@ -4688,7 +4848,7 @@ Geometry ChatWindow::Layout() const {
         }
     }
     if (termWidth > 0) {
-        g.term = D2D1::RectF(sidebarWidth, kHeader, termRight, g.height);
+        g.term = D2D1::RectF(panels, kHeader, termRight, g.height);
         g.termScreen = D2D1::RectF(g.term.left + 14, g.term.top + 8, g.term.right - 8, g.term.bottom - 12);
         // The tabs sit in the header, in the row of the panel's buttons, right after them.
         const float stripTop = buttonTop;
@@ -4723,22 +4883,9 @@ Geometry ChatWindow::Layout() const {
             g.termWide = D2D1::RectF(stripRight + 4.f, stripTop, stripRight + 4.f + 28, stripBottom);
         }
     }
-    if (secretsOpen_ && sidebarWidth > 0) {
-        g.panel = g.sidebar;
-        g.panelClose = D2D1::RectF(g.panel.left + 6, g.panel.top + 8, g.panel.right - 6, g.panel.top + 40);  // the whole header: back
-        const float fieldLeft = g.panel.left + kPanelPad;
-        const float fieldRight = g.panel.right - kPanelPad;
-        g.saveButton = D2D1::RectF(fieldLeft, g.panel.bottom - kPanelPad - kFieldHeight, fieldRight,
-                                   g.panel.bottom - kPanelPad);
-        g.valueField = D2D1::RectF(fieldLeft, g.saveButton.top - 8 - kFieldHeight, fieldRight, g.saveButton.top - 8);
-        g.nameField = D2D1::RectF(fieldLeft, g.valueField.top - 8 - kFieldHeight, fieldRight, g.valueField.top - 8);
-        g.secretEye = D2D1::RectF(g.valueField.right - 34, g.valueField.top + 3, g.valueField.right - 4, g.valueField.bottom - 3);
-        if (!editingSecret_.empty()) {  // "save" and "cancel" side by side
-            const float split = fieldLeft + (fieldRight - fieldLeft) * 0.6f;
-            g.secretCancel = D2D1::RectF(split + 4, g.saveButton.top, fieldRight, g.saveButton.bottom);
-            g.saveButton.right = split - 4;
-        }
-        g.secretsTop = g.panel.top + 46 + kSecretsNote;
+    if (sideWidth > 0) {
+        g.side = D2D1::RectF(sidebarWidth, kHeader, panels, g.height);
+        LayoutSide(g);
     }
 
     switch (popup_) {
@@ -4856,60 +5003,20 @@ Hit ChatWindow::HitTest(float x, float y) const {
         return {Target::SplitTerminal};
     }
     if (popup_ == Popup::None) {  // a list's scrollbar: before its rows, which reach under it
-        for (const Scroller s : {Scroller::Feed, Scroller::Sidebar, Scroller::Secrets, Scroller::Terminal,
+        for (const Scroller s : {Scroller::Feed, Scroller::Sidebar, Scroller::Side, Scroller::Terminal,
                                  Scroller::Journal, Scroller::Input}) {
             if (const auto bar = Bar(g, s); bar && Inside(bar->strip, x, y)) {
                 return {Target::ScrollBar, static_cast<size_t>(s)};
             }
         }
     }
-    if (secretsOpen_ && Inside(g.panel, x, y)) {  // the sidebar in its secrets view
-        if (Inside(g.panelClose, x, y)) {
-            return {Target::SecretsClose};
-        }
-        if (Inside(g.saveButton, x, y)) {
-            return {Target::SecretSave};
-        }
-        if (Inside(g.secretCancel, x, y)) {
-            return {Target::SecretCancel};
-        }
-        if (Inside(g.secretEye, x, y)) {
-            return {Target::SecretEye};
-        }
-        const std::vector<SecretLine> lines = SecretLines();
-        const size_t total = lines.size();
-        const size_t first = ClampFirst(secretsFirst_, total, SecretRowsFit(g));
-        const size_t shown = std::min(total - first, SecretRowsFit(g));
-        for (size_t i = 0; i < shown; ++i) {
-            if (lines[first + i].header) {
-                continue;
-            }
-            const D2D1_RECT_F row = SecretRowRect(g, i);
-            if (Inside(SecretDeleteRect(row), x, y)) {
-                return {Target::SecretDelete, first + i};
-            }
-            const std::string& stored = lines[first + i].name;
-            if (stored.starts_with("ssh ") && ServerSecretName(stored) == stored && Inside(SecretOpenRect(row), x, y)) {
-                return {Target::SecretOpen, first + i};
-            }
-            if (Inside(row, x, y)) {
-                return {Target::SecretRow, first + i};
-            }
-        }
-        return {};
+    if (Inside(g.side, x, y)) {
+        return SideHit(g, x, y);
     }
     if (Inside(g.sidebar, x, y)) {
-        for (size_t tab = 0; tab < g.sideTabs.size(); ++tab) {
-            if (Inside(g.sideTabs[tab], x, y)) {
-                return {Target::SideTab, tab};
-            }
-        }
         if (Inside(g.search, x, y)) {
             return !searchText_.empty() && Inside(SearchClearRect(g), x, y) ? Hit{Target::SearchClear}
                                                                             : Hit{Target::SidebarSearch};
-        }
-        if (Inside(g.newItem, x, y)) {
-            return {Target::NewChat};
         }
         if (Inside(g.account, x, y)) {
             return {Target::Account};
@@ -4920,30 +5027,16 @@ Hit ChatWindow::HitTest(float x, float y) const {
         if (Inside(g.journal, x, y)) {
             return {Target::Journal};
         }
+        if (Inside(g.archive, x, y)) {
+            return {Target::Archive};
+        }
         if (Inside(g.update, x, y)) {  // over the account; the header's check below is only for a hidden sidebar
             return {Target::Update};
-        }
-        if (Inside(g.addProject, x, y)) {
-            return {Target::AddProject};
         }
         if (y >= g.listTop && y < g.listBottom) {
             const auto row = firstRow_ + static_cast<size_t>((y - g.listTop) / kHistoryRow);
             if (row < rows_.size() && row < firstRow_ + SidebarRows(g)) {
-                if (rows_[row].session == kDraft) {  // the chat that is open already, or one left with a draft
-                    return NewChatOpenIn(projects_[rows_[row].project]) ? Hit{} : Hit{Target::DraftRow, row};
-                }
-                if (rows_[row].session != kHead) {
-                    return Inside(ChatMoreRect(row, SideRowRect(g, row)), x, y) ? Hit{Target::ChatMore, row}
-                                                                                : Hit{Target::HistoryRow, row};
-                }
-                if (IsArchive(projects_[rows_[row].project].folder)) {
-                    return {Target::ProjectRow, row};
-                }
-                // "+" only while the folder is open. A search shows every match unfolded, so the "+" is there too.
-                const bool open =
-                    !searchText_.empty() || !ProjectFolded(projects_[rows_[row].project].folder);
-                return open && Inside(ProjectNewRect(SideRowRect(g, row)), x, y) ? Hit{Target::ProjectNew, row}
-                                                                                  : Hit{Target::ProjectRow, row};
+                return RowHit(g, row, x, y);
             }
         }
         return {};
@@ -5124,8 +5217,11 @@ void ChatWindow::CreateInput() {
     SetWindowSubclass(input_, &ChatWindow::InputProc, kSubclassId, reinterpret_cast<DWORD_PTR>(this));
     StyleInput();
     fieldBrush_.reset(CreateSolidBrush(ToColorRef(kRaised)));
-    nameEdit_ = CreateSecretField(false, L"Любое имя или ssh user@host");
-    valueEdit_ = CreateSecretField(true, L"Значение (ssh: пароль или пусто — ключ)");
+    sideFind_ = CreateSecretField(false, L"Найти секрет");
+    nameEdit_ = CreateSecretField(false, L"");
+    addressEdit_ = CreateSecretField(false, L"root@203.0.113.10");
+    portEdit_ = CreateSecretField(false, L"22");
+    valueEdit_ = CreateSecretField(true, L"");
     PlaceChildren();
     SetFocus(input_);
 }
@@ -5887,6 +5983,7 @@ void ChatWindow::Paint() {
     PaintWindowButtons(g);
     PaintInput(g);
     PaintSidebar(g);
+    PaintSide(g);
     PaintTerminal(g);
     for (const Target split : {Target::SplitSidebar, Target::SplitTerminal}) {  // the edge lights up to be dragged
         if ((hover_.target == split && edgeLit_) || dragging_ == split) {
@@ -6332,11 +6429,11 @@ void ChatWindow::PaintApproval(const Geometry& g, const FeedItem& item, float le
 void ChatWindow::PaintHeader(const Geometry& g) {
     // No strip of its own, as in Claude's app: over the chat the header is the chat's background, over the side
     // columns it is their top, their edge line running up to the window's top.
-    for (const D2D1_RECT_F& column : {g.sidebar, g.term}) {
+    for (const auto& [column, color] : {std::pair{g.sidebar, kPanel}, std::pair{g.side, kWindow}, std::pair{g.term, kPanel}}) {
         if (column.right <= column.left) {
             continue;
         }
-        Fill(D2D1::RectF(column.left, 0, column.right, kHeader), 0.f, kPanel);
+        Fill(D2D1::RectF(column.left, 0, column.right, kHeader), 0.f, color);
         Line({column.right, 0}, {column.right, kHeader}, kLine, 1.f);
     }
 
@@ -6455,7 +6552,10 @@ bool ChatWindow::FreeSpace(float x, float y) const {
     }
     const Geometry g = Layout();
     if (Inside(g.sidebar, x, y)) {
-        return !secretsOpen_ || (!Inside(g.nameField, x, y) && !Inside(g.valueField, x, y));
+        return true;
+    }
+    if (Inside(g.side, x, y)) {
+        return !Inside(g.form.box, x, y);
     }
     if (Inside(g.term, x, y)) {
         return y < g.termScreen.top;
@@ -6910,6 +7010,9 @@ LRESULT CALLBACK ChatWindow::SecretEditProc(HWND hwnd, UINT message, WPARAM wPar
         return 0;  // no beep for the keys handled above
     }
     const LRESULT result = DefSubclassProc(hwnd, message, wParam, lParam);
+    if (message == WM_SETFOCUS || message == WM_KILLFOCUS) {
+        window->Refresh();  // the field's accent border goes with the caret
+    }
     // The caret and the scroll of the revealed text follow the field. Text changes also arrive as EN_CHANGE.
     const bool follow = message == WM_KEYDOWN || message == WM_CHAR || message == WM_LBUTTONUP ||
                         (message == WM_MOUSEMOVE && (wParam & MK_LBUTTON) != 0);
@@ -6949,133 +7052,671 @@ std::wstring Trimmed(std::wstring text) {
     return text.substr(first, text.find_last_not_of(L" \t\r\n") - first + 1);
 }
 
-// The fields sit over the panel's painted slots; while the panel is closed they are hidden.
-void ChatWindow::PlaceSecretFields() {
-    if (nameEdit_ == nullptr || valueEdit_ == nullptr) {
-        return;
-    }
-    if (secretsOpen_) {
-        const Geometry g = Layout();
-        constexpr float kText = 20.f;
-        constexpr float kInset = 10.f;
-        for (const auto& [edit, slot] : {std::pair{nameEdit_, g.nameField}, std::pair{valueEdit_, g.valueField}}) {
-            const float top = slot.top + (slot.bottom - slot.top - kText) / 2;
-            const float right = slot.right - kInset - (edit == valueEdit_ ? 30.f : 0.f);  // room for the eye
-            MoveChild(edit, D2D1::RectF(slot.left + kInset, top, right, top + kText));
-            SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont_.get()), TRUE);
-        }
-    }
-    ShowWindow(nameEdit_, secretsOpen_ ? SW_SHOW : SW_HIDE);
-    ShowWindow(valueEdit_, secretsOpen_ ? SW_SHOW : SW_HIDE);
-    SyncReveal();
-}
+// ---- The column beside the list: the secrets or the archive ---------------------------------------
+//
+// One at a time, opened from the icons at the sidebar's foot. Its rows, the form among them and the scroll are laid
+// out here; the form's fields are child windows put over their painted slots.
 
-void ChatWindow::SetSecretsOpen(bool open) {
-    if (secretsOpen_ == open) {
+// What was being looked for, or typed into a form, is gone with the column.
+void ChatWindow::SetSide(SideView view) {
+    if (side_ == view) {
         return;
     }
     ClosePopup();
     searchFocus_ = false;
-    if (open) {
-        sidebarOpen_ = true;  // the secrets live in the sidebar, beside a terminal or browser that stays open
+    if (view != SideView::None) {  // it stands beside the list, also with a terminal or browser open
         ShowSidebarBesideTerminal(true);
+        SetSidebarOpen(true);
     }
-    secretsOpen_ = open;
+    ResetSecretForm();
+    side_ = view;
+    sideScroll_ = 0;
+    sideQuery_.clear();
+    SetWindowTextW(sideFind_, L"");
+    SendMessageW(sideFind_, EM_SETCUEBANNER, TRUE,
+                 reinterpret_cast<LPARAM>(view == SideView::Archive ? L"Найти в архиве" : L"Найти секрет"));
     hover_ = {};
-    if (!open) {
-        editingSecret_.clear();
-        SetShowValue(false);
-        SetWindowTextW(nameEdit_, L"");
-        SetWindowTextW(valueEdit_, L"");
-    }
     PlaceChildren();  // the chat's column moves, the fields come or go
-    SetFocus(open ? nameEdit_ : input_);
+    PlaceBrowser();
+    SetFocus(view == SideView::None ? input_ : sideFind_);
     Refresh();
 }
 
-void ChatWindow::SubmitSecret() {
-    std::wstring name = Trimmed(FieldText(nameEdit_));
-    std::wstring value = Trimmed(FieldText(valueEdit_));
-    // Any name he likes (28.10.2026, his: "ни разу не сделал название, которое хотел"), except what would break
-    // {{secret:NAME}}. One that starts with "ssh " is a server's password: `on` logs in with it.
-    if (name.empty()) {
-        Flash(L"Введите имя", 2500);
-        SetFocus(nameEdit_);
-        return;
+// In a narrow window the column stands in the list's place: it goes when the list is asked for.
+void ChatWindow::GiveListRoom() {
+    if (side_ != SideView::None && Layout().sidebar.right <= 0.f) {
+        SetSide(SideView::None);
     }
-    if (name.find(L"}}") != std::wstring::npos || name.back() == L'}') {
-        Flash(L"Имя не может содержать }} или кончаться на }", 3500);
-        SetFocus(nameEdit_);
-        return;
+}
+
+void ChatWindow::LayoutSide(Geometry& g) const {
+    const D2D1_RECT_F side = g.side;
+    g.sideClose = D2D1::RectF(side.right - 34, side.top + 11, side.right - 10, side.top + 35);
+    const float top = side.top + kSideBar;
+    float right = side.right - kSidePad;
+    if (side_ == SideView::Secrets) {
+        g.sideAdd = D2D1::RectF(right - TextWidth(L"Добавить", button_.get()) - 24, top, right, top + kSearchHeight);
+        right = g.sideAdd.left - 6;
     }
-    if (name.starts_with(L"ssh ")) {
-        const std::string server = ServerSecretName(ToUtf8(name));
-        if (server.empty()) {
-            Flash(L"После ssh нужен сервер: ssh user@host или ssh user@host:port", 3500);
-            SetFocus(nameEdit_);
-            return;
+    g.sideFind = D2D1::RectF(side.left + kSidePad, top, right, top + kSearchHeight);
+    g.sideList = D2D1::RectF(side.left, g.sideFind.bottom + 8, side.right, side.bottom);
+    g.sideTotal = PlaceSideItems(g, g.sideList.top) - g.sideList.top + 16;
+    const float most = std::max(0.f, g.sideTotal - (g.sideList.bottom - g.sideList.top));
+    if (const float scroll = ClampTo(sideScroll_, 0.f, most); scroll > 0) {
+        g.sideItems.clear();
+        g.form = {};
+        PlaceSideItems(g, g.sideList.top - scroll);
+    }
+}
+
+// The rows that match what is looked for, each under its heading, from `top` down; returns where they end. The form
+// of a new secret is above them all, the one of a stored secret is in its row's place.
+float ChatWindow::PlaceSideItems(Geometry& g, float top) const {
+    const float left = g.side.left + kSidePad;
+    const float right = g.side.right - kSidePad;
+    const std::wstring query = Lowercase(sideQuery_);
+    const auto found = [&](const std::wstring& text) {
+        return query.empty() || Lowercase(text).find(query) != std::wstring::npos;
+    };
+    const auto add = [&](SideItem::What what, size_t index, float height) {
+        g.sideItems.push_back({what, index, D2D1::RectF(left, top, right, top + height)});
+        top += height;
+    };
+    if (side_ == SideView::Archive) {
+        for (size_t i = 0; i < archive_.size(); ++i) {
+            if (found(archive_[i].title) || found(ArchiveProject(archive_[i]))) {
+                add(SideItem::What::Row, i, kSideRowHeight);
+            }
         }
-        name = ToWide(server);
+        return top;
     }
-    if (value.empty() && !name.starts_with(L"ssh ")) {  // a server may have none: the keys log in
+    const bool adding = secretForm_ && editingSecret_.empty();
+    if (adding) {
+        top = PlaceSecretForm(g, top);
+    }
+    const std::vector<SecretLine> lines = SecretLines();
+    size_t heading = 0;
+    bool headed = false;      // the heading of these rows is placed
+    bool first = !adding;     // nothing above it: no gap
+    bool headingHit = false;  // the heading itself is what was looked for: all of its rows
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const SecretLine& line = lines[i];
+        if (line.header) {
+            heading = i;
+            headed = false;
+            headingHit = !query.empty() && found(ToWide(line.name));
+            continue;
+        }
+        const bool edited = secretForm_ && line.name == editingSecret_;
+        if (!edited && !line.gone && !headingHit && !found(ToWide(line.title)) && !found(ToWide(line.hint)) &&
+            !found(ToWide(line.name))) {
+            continue;
+        }
+        if (!headed) {
+            top += first ? 0.f : 10.f;
+            first = false;
+            headed = true;
+            add(SideItem::What::Header, heading, kSideLabel);
+        }
+        if (edited) {
+            top = PlaceSecretForm(g, top);
+        } else {
+            add(SideItem::What::Row, i, kSideRowHeight);
+        }
+    }
+    return top;
+}
+
+float ChatWindow::PlaceSecretForm(Geometry& g, float top) const {
+    SecretForm& form = g.form;
+    form.box = D2D1::RectF(g.side.left + kSidePad, top + 2, g.side.right - kSidePad, top + 2);
+    const float left = form.box.left + 12;
+    const float right = form.box.right - 12;
+    float y = form.box.top + 12;
+    if (editingSecret_.empty()) {  // a stored one does not change its kind
+        const float middle = (left + right) / 2;
+        form.kindToken = D2D1::RectF(left + 3, y + 3, middle, y + 31);
+        form.kindServer = D2D1::RectF(middle, y + 3, right - 3, y + 31);
+        y += 42;
+    }
+    const auto field = [&](float from, float to) {  // its label is above it
+        return D2D1::RectF(from, y + 20, to, y + 20 + kFieldHeight);
+    };
+    constexpr float kNext = 20 + kFieldHeight + 8;
+    if (formServer_) {
+        form.name = field(left, right);
+        y += kNext;
+        form.address = field(left, right - 84);
+        form.port = field(right - 76, right);
+        y += kNext;
+        form.value = field(left, right);
+    } else {
+        form.value = field(left, right);
+        y += kNext;
+        form.name = field(left, right);
+    }
+    y += kNext;
+    form.eye = D2D1::RectF(form.value.right - 30, form.value.top + 4, form.value.right - 6, form.value.top + 28);
+    form.note = D2D1::RectF(left, y, right, y + 17);
+    y += 25;
+    form.cancel = D2D1::RectF(right - TextWidth(L"Отмена", button_.get()) - 28, y, right, y + 32);
+    form.save = D2D1::RectF(left, y, form.cancel.left - 8, y + 32);
+    form.box.bottom = y + 32 + 12;
+    return form.box.bottom + 10;
+}
+
+// The column's fields and their slots, an empty one where the field is not shown. Target::SideField's row is the index.
+std::array<std::pair<HWND, D2D1_RECT_F>, 5> ChatWindow::SideFields(const Geometry& g) const {
+    return {{{sideFind_, g.sideFind},
+             {nameEdit_, g.form.name},
+             {addressEdit_, g.form.address},
+             {portEdit_, g.form.port},
+             {valueEdit_, g.form.value}}};
+}
+
+bool ChatWindow::IsSideField(HWND field) const {
+    return field != nullptr && (field == sideFind_ || field == nameEdit_ || field == addressEdit_ || field == portEdit_ ||
+                                field == valueEdit_);
+}
+
+// The fields over their slots. The form's are cut off where the list is: a child window does not know of its edge.
+// One scrolled out of sight is cut to nothing and not hidden, so that it keeps the caret.
+void ChatWindow::PlaceSecretFields() {
+    if (sideFind_ == nullptr || valueEdit_ == nullptr) {
+        return;
+    }
+    const Geometry g = Layout();
+    const float listHeight = g.sideList.bottom - g.sideList.top;
+    sideScroll_ = ClampTo(sideScroll_, 0.f, std::max(0.f, g.sideTotal - listHeight));
+    valueInView_ = false;
+    for (const auto& [field, slot] : SideFields(g)) {
+        if (slot.right <= slot.left || popup_ == Popup::Image) {
+            ShowWindow(field, SW_HIDE);
+            continue;
+        }
+        constexpr float kLineBox = 20.f;
+        const bool find = field == sideFind_;
+        const float top = slot.top + (slot.bottom - slot.top - kLineBox) / 2;
+        const D2D1_RECT_F place = D2D1::RectF(slot.left + (find ? 32.f : 10.f), top,
+                                              slot.right - (field == valueEdit_ ? 38.f : 10.f), top + kLineBox);
+        MoveChild(field, place);
+        const auto font = reinterpret_cast<WPARAM>(uiFont_.get());
+        if (static_cast<WPARAM>(SendMessageW(field, WM_GETFONT, 0, 0)) != font) {
+            SendMessageW(field, WM_SETFONT, font, TRUE);
+        }
+        if (!find) {
+            RECT client{};
+            GetClientRect(field, &client);
+            const int height = static_cast<int>(client.bottom);
+            const int from = std::clamp(ToPx(g.sideList.top) - ToPx(place.top), 0, height);
+            const int to = std::clamp(ToPx(g.sideList.bottom) - ToPx(place.top), from, height);
+            RECT cut{};
+            if (from > 0 || to < height) {
+                SetWindowRgn(field, CreateRectRgn(0, from, static_cast<int>(client.right), to), TRUE);
+            } else if (GetWindowRgnBox(field, &cut) != 0) {
+                SetWindowRgn(field, nullptr, TRUE);
+            }
+        }
+        if (field == valueEdit_) {
+            valueInView_ = slot.top >= g.sideList.top && slot.bottom <= g.sideList.bottom;
+        }
+        ShowWindow(field, SW_SHOWNA);
+    }
+    SyncReveal();
+}
+
+// Scrolls the column so that this part of its list is in sight.
+void ChatWindow::RevealInSide(const D2D1_RECT_F& rect) {
+    const D2D1_RECT_F list = Layout().sideList;
+    const float above = rect.top - list.top - 8;
+    const float below = rect.bottom - list.bottom + 8;
+    if (above < 0) {
+        sideScroll_ += above;
+    } else if (below > 0) {
+        sideScroll_ += std::min(below, above);  // taller than the list: its top is what shows
+    }
+    PlaceSecretFields();
+    Refresh();
+}
+
+// The icons at the right of a row under the pointer, counted from its edge: 0 the bin, 1 copy or return, 2 a terminal.
+D2D1_RECT_F ChatWindow::SideMini(const D2D1_RECT_F& row, size_t n) {
+    const float right = row.right - 8 - static_cast<float>(n) * 26;
+    const float middle = (row.top + row.bottom) / 2;
+    return D2D1::RectF(right - 24, middle - 12, right, middle + 12);
+}
+
+Hit ChatWindow::SideHit(const Geometry& g, float x, float y) const {
+    if (Inside(g.sideClose, x, y)) {
+        return {Target::SideClose};
+    }
+    if (Inside(g.sideFind, x, y)) {
+        return {Target::SideField, 0};
+    }
+    if (Inside(g.sideAdd, x, y)) {
+        return {Target::SecretAdd};
+    }
+    if (!Inside(g.sideList, x, y)) {
+        return {};
+    }
+    if (Inside(g.form.box, x, y)) {
+        if (Inside(g.form.kindToken, x, y)) {
+            return {Target::SecretKind, 0};
+        }
+        if (Inside(g.form.kindServer, x, y)) {
+            return {Target::SecretKind, 1};
+        }
+        if (Inside(g.form.eye, x, y)) {
+            return {Target::SecretEye};
+        }
+        if (Inside(g.form.save, x, y)) {
+            return {Target::SecretSave};
+        }
+        if (Inside(g.form.cancel, x, y)) {
+            return {Target::SecretCancel};
+        }
+        const auto fields = SideFields(g);
+        for (size_t i = 1; i < fields.size(); ++i) {
+            if (Inside(fields[i].second, x, y)) {
+                return {Target::SideField, i};
+            }
+        }
+        return {};
+    }
+    const auto at = std::find_if(g.sideItems.begin(), g.sideItems.end(), [&](const SideItem& item) {
+        return item.what == SideItem::What::Row && Inside(item.rect, x, y);
+    });
+    if (at == g.sideItems.end()) {
+        return {};
+    }
+    const bool bin = Inside(SideMini(at->rect, 0), x, y);
+    const bool second = Inside(SideMini(at->rect, 1), x, y);
+    if (side_ == SideView::Archive) {
+        return {bin ? Target::ArchiveErase : second ? Target::ArchiveBack : Target::ArchiveRow, at->index};
+    }
+    const std::vector<SecretLine> lines = SecretLines();
+    if (at->index >= lines.size()) {
+        return {};
+    }
+    if (lines[at->index].gone) {
+        return {Target::SecretBack, at->index};
+    }
+    const bool open = IsServerSecret(lines[at->index].name) && Inside(SideMini(at->rect, 2), x, y);
+    return {bin      ? Target::SecretDelete
+            : second ? Target::SecretCopy
+            : open   ? Target::SecretOpen
+                     : Target::SecretRow,
+            at->index};
+}
+
+// Enter, Escape and Tab in one of the column's fields.
+void ChatWindow::OnSideKey(WPARAM key, HWND from) {
+    if (key == VK_ESCAPE) {  // a step back each time: what is looked for, the form, the column
+        if (from == sideFind_ && GetWindowTextLengthW(sideFind_) > 0) {
+            SetWindowTextW(sideFind_, L"");
+        } else if (secretForm_) {
+            CloseSecretForm();
+        } else {
+            SetSide(SideView::None);
+        }
+        return;
+    }
+    const Geometry g = Layout();
+    if (key == VK_TAB) {
+        const auto fields = SideFields(g);
+        std::vector<size_t> order{0};  // as they stand: a token's value is above its name
+        if (secretForm_) {
+            order = formServer_ ? std::vector<size_t>{0, 1, 2, 3, 4} : std::vector<size_t>{0, 4, 1};
+        }
+        size_t at = 0;
+        for (size_t i = 0; i < order.size(); ++i) {
+            at = fields[order[i]].first == from ? i : at;
+        }
+        const size_t step = GetKeyState(VK_SHIFT) < 0 ? order.size() - 1 : 1;
+        const auto [field, slot] = fields[order[(at + step) % order.size()]];
+        if (field != sideFind_) {
+            RevealInSide(slot);
+        }
+        SetFocus(field);
+        SendMessageW(field, EM_SETSEL, 0, -1);
+        return;
+    }
+    if (from != sideFind_) {
+        SubmitSecret();
+    } else if (side_ == SideView::Archive && !g.sideItems.empty() && g.sideItems.front().index < archive_.size()) {
+        OpenArchived(ArchivedChat(archive_[g.sideItems.front().index]));
+    }
+}
+
+// EN_CHANGE of a field, typed by hand or filled here.
+void ChatWindow::SideFieldChanged(HWND field) {
+    if (field == sideFind_) {
+        sideQuery_ = Trimmed(FieldText(sideFind_));
+        sideScroll_ = 0;
+        hover_ = {};
+        PlaceSecretFields();
+    } else if (field == valueEdit_ && secretForm_) {
+        GuessFromValue();
+        SyncReveal();
+    }
+    Refresh();
+}
+
+// Filled by the client, which is not the user's typing: EM_GETMODIFY tells the two apart.
+void FillField(HWND field, const std::wstring& text) {
+    SetWindowTextW(field, text.c_str());
+    SendMessageW(field, EM_SETMODIFY, FALSE, 0);
+}
+
+bool Touched(HWND field) {
+    return SendMessageW(field, EM_GETMODIFY, 0, 0) != 0;
+}
+
+void WipeText(std::wstring& text) {
+    SecureZeroMemory(text.data(), text.size() * sizeof(wchar_t));
+}
+
+void WipeText(std::optional<std::string>& text) {
+    if (text) {
+        SecureZeroMemory(text->data(), text->size());
+    }
+}
+
+// A token pasted into a new secret says itself whose it is: its usual name goes into the name's field, unless a name
+// was typed there by hand.
+void ChatWindow::GuessFromValue() {
+    if (formServer_ || !editingSecret_.empty()) {
+        return;
+    }
+    std::wstring typed = Trimmed(FieldText(valueEdit_));
+    std::optional<std::string> value = ToUtf8(typed);
+    const SecretGuess guess = GuessSecret(*value);
+    const std::wstring name = ToWide(std::string(guess.name));
+    formGuess_ = ToWide(std::string(guess.whose));
+    WipeText(typed);
+    WipeText(value);
+    const std::wstring now = FieldText(nameEdit_);
+    if (name != now && (now.empty() || !Touched(nameEdit_))) {
+        FillField(nameEdit_, name);
+    }
+}
+
+// The form is put away and nothing of it is kept. Its fields still have to be placed.
+void ChatWindow::ResetSecretForm() {
+    secretForm_ = false;  // first: the fields' notices below are nobody's typing
+    editingSecret_.clear();
+    formServer_ = false;
+    valueLoaded_ = false;
+    formGuess_.clear();
+    SetShowValue(false);
+    for (const HWND field : {nameEdit_, addressEdit_, portEdit_, valueEdit_}) {
+        FillField(field, L"");
+    }
+}
+
+void ChatWindow::CloseSecretForm() {
+    ResetSecretForm();
+    hover_ = {};
+    PlaceSecretFields();
+    SetFocus(sideFind_);
+    Refresh();
+}
+
+// The form of a new secret, on top of the list. One begun already stays as it is.
+void ChatWindow::OpenSecretForm(bool server) {
+    SetSide(SideView::Secrets);
+    if (!secretForm_ || !editingSecret_.empty()) {
+        ResetSecretForm();
+        secretForm_ = true;
+    }
+    sideScroll_ = 0;
+    SetFormKind(server);
+}
+
+void ChatWindow::SetFormKind(bool server) {
+    if (formServer_ != server) {  // the value stays; a token's name is not what a server is called
+        formServer_ = server;
+        formGuess_.clear();
+        FillField(nameEdit_, L"");
+    }
+    GuessFromValue();
+    SetFormHints();
+    PlaceSecretFields();
+    SetFocus(server ? nameEdit_ : valueEdit_);
+    Refresh();
+}
+
+void ChatWindow::SetFormHints() {
+    bool stored = false;  // a value is there, and stays if nothing is typed
+    if (!editingSecret_.empty()) {
+        std::optional<std::string> value = secrets_.Get(editingSecret_);
+        stored = value && !value->empty();
+        WipeText(value);
+    }
+    const wchar_t* value = formServer_ ? (stored ? L"оставить прежний" : L"пусто: вход по ключу")
+                                       : (stored ? L"оставить прежнее" : L"вставь сюда");
+    const wchar_t* name = formServer_ ? L"Прод" : editingSecret_.empty() ? L"подставится само, если узнаю" : L"";
+    SendMessageW(valueEdit_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(value));
+    SendMessageW(nameEdit_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(name));
+}
+
+// A stored secret's form, in its row's place. Its value is not read into the field until the eye asks for it.
+void ChatWindow::EditSecret(std::string name) {
+    if (!secrets_.Has(name)) {
+        return;
+    }
+    SetSide(SideView::Secrets);
+    ResetSecretForm();
+    std::wstring title = ToWide(name);
+    if (IsServerSecret(name)) {
+        formServer_ = true;
+        SecretLines();  // the labels, if their file has changed
+        const auto label = secretLabels_.find(SecretKey(name));
+        title = label != secretLabels_.end() ? ToWide(label->second.title) : std::wstring();
+        std::wstring address = ToWide(name.substr(4));
+        // The port is after the last ':', unless that is a bare IPv6 address's own.
+        const size_t colon = address.rfind(L':');
+        if (colon != std::wstring::npos && (address.find(L':') == colon || address[colon - 1] == L']')) {
+            FillField(portEdit_, address.substr(colon + 1));
+            address.resize(colon);
+        }
+        FillField(addressEdit_, address);
+    }
+    FillField(nameEdit_, title);
+    editingSecret_ = std::move(name);
+    secretForm_ = true;
+    SetFormHints();
+    PlaceSecretFields();
+    RevealInSide(Layout().form.box);
+    const HWND first = formServer_ ? nameEdit_ : valueEdit_;
+    SetFocus(first);
+    SendMessageW(first, EM_SETSEL, 0, -1);
+}
+
+// The eye in a stored secret's form: its value comes into the field now.
+void ChatWindow::LoadStoredValue() {
+    if (editingSecret_.empty() || valueLoaded_ || GetWindowTextLengthW(valueEdit_) > 0) {
+        return;
+    }
+    std::optional<std::string> value = secrets_.Get(editingSecret_);
+    if (!value || value->empty()) {
+        return;
+    }
+    std::wstring wide = ToWide(*value);
+    valueLoaded_ = true;
+    FillField(valueEdit_, wide);
+    WipeText(wide);
+    WipeText(value);
+}
+
+// What the form amounts to as it stands: the name it would be stored under, the line of text under the fields, what
+// the button says and whether it does anything.
+ChatWindow::FormState ChatWindow::FormSays() const {
+    FormState state;
+    const bool editing = !editingSecret_.empty();
+    const bool hasValue = GetWindowTextLengthW(valueEdit_) > 0;
+    state.go = editing ? L"Сохранить" : L"Добавить";
+    const std::wstring typed = Trimmed(FieldText(formServer_ ? addressEdit_ : nameEdit_));
+    if (formServer_) {
+        if (editing && !Touched(addressEdit_) && !Touched(portEdit_)) {
+            state.name = editingSecret_;
+        } else if (typed.empty()) {
+            return state;
+        } else {
+            std::wstring address = ToWide(ServerFromCommand(ToUtf8(typed)));
+            const std::wstring port = Trimmed(FieldText(portEdit_));
+            if (!port.empty() && port != L"22") {
+                address += L":" + port;
+            }
+            state.name = ServerSecretName(ToUtf8(address));
+            if (state.name.empty()) {
+                state.note = typed.find(L'@') == std::wstring::npos ? L"Нужно пользователь@адрес" : L"Проверь адрес и порт";
+                return state;
+            }
+        }
+    } else {
+        if (typed.empty()) {
+            state.note = hasValue && !editing ? L"Не узнал, чей это ключ: впиши имя" : L"";
+            return state;
+        }
+        // Any name he likes (28.10.2026, his: "ни разу не сделал название, которое хотел"), except what would break
+        // {{secret:NAME}}. One that starts with "ssh " is a server's password: `on` logs in with it.
+        if (typed.find(L"}}") != std::wstring::npos || typed.back() == L'}') {
+            state.note = L"Имя не может содержать }} или кончаться на }";
+            return state;
+        }
+        state.name = ToUtf8(typed);
+        if (typed.starts_with(L"ssh ")) {
+            state.name = ServerSecretName(state.name);
+            if (state.name.empty()) {
+                state.note = L"После ssh нужен сервер: ssh user@host";
+                return state;
+            }
+        }
+    }
+    const bool taken = state.name != editingSecret_ && secrets_.Has(state.name);
+    const bool server = IsServerSecret(state.name);
+    if (editing) {
+        const bool cleared = valueLoaded_ && !hasValue;  // it was shown, and he emptied it
+        if (taken) {
+            state.note = L"Секрет с таким именем уже есть";
+        } else if (cleared && server) {
+            state.note = L"Пароль уберётся: вход по ключу";
+        }
+        state.ready = !taken && (server || !cleared);
+        return state;
+    }
+    if (taken && server && !hasValue) {
+        state.go = L"Сохранить";
+        state.note = L"Этот сервер уже есть: пароль останется прежним";
+    } else if (taken) {
+        state.go = L"Заменить";
+        state.note = (server ? std::wstring(L"Этот сервер") : ToWide(state.name)) + L" уже есть: значение заменится";
+    } else if (!formGuess_.empty()) {
+        state.note = L"Похоже на " + formGuess_;
+    }
+    state.ready = server || hasValue;
+    return state;
+}
+
+void ChatWindow::SubmitSecret() {
+    const FormState form = FormSays();
+    const bool editing = !editingSecret_.empty();
+    if (!form.ready) {
+        if (!form.note.empty()) {
+            Flash(form.note, 3000);
+        }
+        const bool value = !formServer_ && !editing && GetWindowTextLengthW(valueEdit_) == 0;
+        SetFocus(formServer_ ? addressEdit_ : value ? valueEdit_ : nameEdit_);
+        return;
+    }
+    const std::string old = editingSecret_;
+    const bool renaming = editing && old != form.name;
+    const bool server = IsServerSecret(form.name);
+    const bool known = editing || secrets_.Has(form.name);
+    std::wstring typed = Trimmed(FieldText(valueEdit_));
+    // What is stored stays where nothing was typed over it.
+    const bool keep = editing ? !Touched(valueEdit_) || (typed.empty() && !valueLoaded_) : known && server && typed.empty();
+    if (typed.empty() && !keep && !server) {
         Flash(L"Введите значение", 2500);
         SetFocus(valueEdit_);
         return;
     }
-    const std::string key = ToUtf8(name);
-    const bool renaming = !editingSecret_.empty() && editingSecret_ != key;
-    if (renaming && secrets_.Has(key)) {
-        Flash(L"Секрет с таким именем уже есть", 3000);
-        SetFocus(nameEdit_);
-        return;
-    }
-    const bool replaced = secrets_.Has(key) || renaming;
-    secrets_.Set(key, ToUtf8(value));
+    std::optional<std::string> before = secrets_.Get(form.name);  // both to put back if the file cannot be written
+    std::optional<std::string> moved = renaming ? secrets_.Get(old) : std::nullopt;
+    std::optional<std::string> value = keep ? (renaming ? moved : before) : std::optional(ToUtf8(typed));
+    secrets_.Set(form.name, value.value_or(""));
     if (renaming) {
-        secrets_.Remove(editingSecret_);
+        secrets_.Remove(old);
     }
-    SecureZeroMemory(value.data(), value.size() * sizeof(wchar_t));
-    if (!secrets_.Save()) {
+    const bool saved = secrets_.Save();
+    if (!saved) {
+        if (before) {
+            secrets_.Set(form.name, *before);
+        } else {
+            secrets_.Remove(form.name);
+        }
+        if (moved) {
+            secrets_.Set(old, *moved);
+        }
+    }
+    WipeText(typed);
+    WipeText(value);
+    WipeText(before);
+    WipeText(moved);
+    if (!saved) {
         Flash(L"Не удалось сохранить файл секретов", 3500);
         return;
     }
-    editingSecret_.clear();
-    SetShowValue(false);
-    SetWindowTextW(nameEdit_, L"");
-    SetWindowTextW(valueEdit_, L"");
-    PlaceSecretFields();
-    SetFocus(nameEdit_);
-    Flash(replaced ? L"Секрет обновлён" : L"Секрет добавлен");
-    Refresh();
-}
-
-// A secret into the form: its name, and its value behind dots (the eye shows it). Saving replaces it, renamed or not.
-void ChatWindow::EditSecret(const std::string& name) {
-    std::optional<std::string> value = secrets_.Get(name);
-    if (!value) {
-        return;
+    if (goneSecret_ && goneSecret_->name == form.name) {
+        ForgetGoneSecret();
     }
-    editingSecret_ = name;
-    SetShowValue(false);
-    SetWindowTextW(nameEdit_, ToWide(name).c_str());
-    std::wstring wide = ToWide(*value);
-    SetWindowTextW(valueEdit_, wide.c_str());
-    SecureZeroMemory(wide.data(), wide.size() * sizeof(wchar_t));
-    SecureZeroMemory(value->data(), value->size());
-    PlaceSecretFields();  // the save button makes room for "cancel"
-    SetFocus(valueEdit_);
-    SendMessageW(valueEdit_, EM_SETSEL, 0, -1);
-    Refresh();
+    std::string title = formServer_ ? ToUtf8(Trimmed(FieldText(nameEdit_))) : std::string();
+    if (title.empty() && (!formServer_ || !editing)) {  // not asked about here: the one it has goes with it
+        const auto label = secretLabels_.find(SecretKey(renaming ? old : form.name));
+        title = label != secretLabels_.end() ? label->second.title : std::string();
+    }
+    const bool labelled = SaveSecretTitle(renaming ? old : form.name, form.name, title);
+    CloseSecretForm();
+    RebuildRows();
+    if (labelled) {
+        Flash(known ? L"Секрет обновлён" : L"Секрет добавлен");
+    } else {
+        Flash(L"Секрет сохранён, а название нет: secret-labels.json не записался", 4000);
+    }
 }
 
-void ChatWindow::CancelSecretEdit() {
-    editingSecret_.clear();
-    SetShowValue(false);
-    SetWindowTextW(nameEdit_, L"");
-    SetWindowTextW(valueEdit_, L"");
-    PlaceSecretFields();
-    SetFocus(nameEdit_);
-    Refresh();
+// What a secret is called in the list: secret-labels.json, beside the secrets' own file. Nothing else in it changes.
+bool ChatWindow::SaveSecretTitle(const std::string& from, const std::string& to, const std::string& title) {
+    const auto label = secretLabels_.find(SecretKey(from));
+    const std::string now = label != secretLabels_.end() ? label->second.title : std::string();
+    if (title == now && (from == to || label == secretLabels_.end())) {
+        return true;
+    }
+    const std::filesystem::path file =
+        std::filesystem::path(SecretStore::DefaultPath()).parent_path() / L"secret-labels.json";
+    std::string text;
+    if (std::ifstream in(file, std::ios::binary); in) {
+        text.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    const std::optional<std::string> written = WithSecretTitle(text, from, to, title);
+    if (!written) {  // not what the client writes there: left as it is
+        return false;
+    }
+    const std::filesystem::path draft = std::filesystem::path(file) += L".new";
+    {
+        std::ofstream out(draft, std::ios::binary | std::ios::trunc);
+        out << *written;
+        out.close();
+        if (!out) {
+            return false;
+        }
+    }
+    if (MoveFileExW(draft.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
+        return false;
+    }
+    secretLabelsTime_.reset();  // read again, even if the clock says it is the same file
+    return true;
 }
 
 void ChatWindow::SetShowValue(bool show) {
@@ -7093,7 +7734,7 @@ void ChatWindow::SetShowValue(bool show) {
 // dots. The popup is excluded from screen capture. A print of it draws bands, not the letters. Clicks fall
 // through to the field (the caret and the keys stay there). The eye sits beside the field and stays reachable.
 void ChatWindow::SyncReveal() {
-    const bool want = showValue_ && secretsOpen_ && valueEdit_ != nullptr && hwnd_ != nullptr &&
+    const bool want = showValue_ && secretForm_ && valueInView_ && valueEdit_ != nullptr && hwnd_ != nullptr &&
                       IsWindowVisible(hwnd_) && !IsIconic(hwnd_) && IsWindowVisible(valueEdit_) &&
                       GetWindowTextLengthW(valueEdit_) > 0;
     const auto hide = [&] {
@@ -7244,41 +7885,72 @@ LRESULT CALLBACK ChatWindow::RevealProc(HWND hwnd, UINT message, WPARAM wParam, 
     }
 }
 
-void ChatWindow::DeleteSecret(const std::string& name) {
-    const std::wstring question = L"Удалить секрет " + ToWide(name) + L"?\nЭто нельзя отменить.";
-    if (MessageBoxW(hwnd_, question.c_str(), L"AIControls", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+// Gone at once and without a question: its row says so, and a click on it brings the secret back while the time runs.
+void ChatWindow::DeleteSecret(std::string name) {
+    std::optional<std::string> value = secrets_.Get(name);
+    if (!value) {
         return;
     }
-    if (name == editingSecret_) {
-        CancelSecretEdit();
+    if (secretForm_ && name == editingSecret_) {
+        CloseSecretForm();
     }
     secrets_.Remove(name);
     if (!secrets_.Save()) {
+        secrets_.Set(name, *value);
+        WipeText(value);
         Flash(L"Не удалось сохранить файл секретов", 3500);
-    } else {
-        Flash(L"Секрет удалён");
+        return;
     }
+    ForgetGoneSecret();  // one at a time: the one before it is gone for good
+    goneSecret_.emplace(name, *value);
+    WipeText(value);
+    SetTimer(hwnd_, kSecretTimer, kSecretUndoTime, nullptr);
     hover_ = {};
+    RebuildRows();
+    PlaceSecretFields();
     Refresh();
 }
 
-D2D1_RECT_F ChatWindow::SecretRowRect(const Geometry& g, size_t index) {
-    const float top = g.secretsTop + static_cast<float>(index) * kSecretRow;
-    return D2D1::RectF(g.panel.left + 8, top, g.panel.right - 8, top + kSecretRow - 2);
+void ChatWindow::BringSecretBack() {
+    if (!goneSecret_) {
+        return;
+    }
+    if (!secrets_.Has(goneSecret_->name)) {
+        secrets_.Set(goneSecret_->name, goneSecret_->value);
+        if (!secrets_.Save()) {
+            secrets_.Remove(goneSecret_->name);
+            Flash(L"Не удалось сохранить файл секретов", 3500);
+            return;
+        }
+    }
+    ForgetGoneSecret();
+    hover_ = {};
+    RebuildRows();
+    PlaceSecretFields();
+    Refresh();
+    Flash(L"Секрет возвращён");
 }
 
-D2D1_RECT_F ChatWindow::SecretDeleteRect(const D2D1_RECT_F& row) {
-    return D2D1::RectF(row.right - 34, row.top + 3, row.right - 6, row.bottom - 3);
+void ChatWindow::ForgetGoneSecret() {
+    if (!goneSecret_) {
+        return;
+    }
+    KillTimer(hwnd_, kSecretTimer);
+    SecureZeroMemory(goneSecret_->value.data(), goneSecret_->value.size());
+    goneSecret_.reset();
 }
 
-D2D1_RECT_F ChatWindow::SecretOpenRect(const D2D1_RECT_F& row) {
-    return D2D1::RectF(row.right - 66, row.top + 3, row.right - 38, row.bottom - 3);
+void ChatWindow::CopySecretName(const std::string& name) {
+    if (SetClipboardText(hwnd_, ToWide(name))) {
+        Flash(L"Имя скопировано: " + ToWide(name), 2500);
+    }
 }
 
 std::vector<ChatWindow::SecretLine> ChatWindow::SecretLines() const {
     struct Row {
         SecretFace face;
         std::string name;
+        bool gone = false;
     };
     // The person's own labels, read again only when the file changed (this runs at every paint of the panel).
     const std::filesystem::path labelsFile =
@@ -7296,6 +7968,9 @@ std::vector<ChatWindow::SecretLine> ChatWindow::SecretLines() const {
     std::vector<Row> rows;
     for (const std::string& name : secrets_.Names()) {
         rows.push_back({DescribeSecret(name, secretLabels_), name});
+    }
+    if (goneSecret_ && !secrets_.Has(goneSecret_->name)) {  // deleted just now: still in its place
+        rows.push_back({DescribeSecret(goneSecret_->name, secretLabels_), goneSecret_->name, true});
     }
     std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
         if (a.face.group != b.face.group) {
@@ -7327,6 +8002,7 @@ std::vector<ChatWindow::SecretLine> ChatWindow::SecretLines() const {
         line.title = std::move(row.face.title);
         line.hint = std::move(row.face.hint);
         line.leaked = row.face.leaked;
+        line.gone = row.gone;
         lines.push_back(std::move(line));
     }
     return lines;
@@ -7334,133 +8010,216 @@ std::vector<ChatWindow::SecretLine> ChatWindow::SecretLines() const {
 
 // A tab with ssh to the server, in the terminal column.
 void ChatWindow::OpenServerTab(const std::string& server) {
-    SetSecretsOpen(false);
+    SetSide(SideView::None);
     AddTerminalTab(server);
     SetTerminalOpen(true);
     SyncTerminalSize();
     SelectTerminalTab(activeTab_);
 }
 
-size_t ChatWindow::SecretRowsFit(const Geometry& g) {
-    const float room = g.nameField.top - 12 - g.secretsTop;
-    return room <= 0 ? 0 : static_cast<size_t>(room / kSecretRow);
+// "Без проекта" is where the general chats are; the list's own name for that folder says nothing here.
+std::wstring ChatWindow::ArchiveProject(const ArchivedChat& chat) {
+    return chat.folder.empty() || chat.folder == DefaultWorkspace() ? std::wstring(L"Без проекта") : ProjectName(chat.folder);
 }
 
-void ChatWindow::PaintSecrets(const Geometry& g) {
-    if (!secretsOpen_) {
+void ChatWindow::PaintSide(const Geometry& g) {
+    if (g.side.right <= g.side.left) {
         return;
     }
-    {  // the header is the way back to the chats: an arrow and the title, the whole row a button
-        const bool active = hover_.target == Target::SecretsClose;
-        if (active) {
-            Fill(g.panelClose, 8.f, kRaised);
-        }
-        const D2D1_POINT_2F c{g.panelClose.left + 22.f, (g.panelClose.top + g.panelClose.bottom) / 2};
-        const uint32_t color = active ? kPrimary : kSecondary;
-        Line({c.x - 5.f, c.y}, {c.x + 5.f, c.y}, color, 1.5f);
-        Line({c.x - 5.f, c.y}, {c.x - 1.f, c.y - 4.f}, color, 1.5f);
-        Line({c.x - 5.f, c.y}, {c.x - 1.f, c.y + 4.f}, color, 1.5f);
-        Text(L"Секреты", uiBold_.get(),
-             D2D1::RectF(g.panelClose.left + 42, g.panelClose.top, g.panelClose.right - 8, g.panelClose.bottom), kPrimary);
+    Solid(g.side, kWindow);
+    Separator(g.side.right, g.side.top, g.side.bottom);
+    const bool archive = side_ == SideView::Archive;
+    Text(archive ? L"Архив" : L"Секреты", sideTitle_.get(),
+         D2D1::RectF(g.side.left + 16, g.side.top, g.sideClose.left - 8, g.side.top + kSideBar), kPrimary);
+    PaintMini(Mini::Close, g.sideClose, hover_.target == Target::SideClose);
+    PaintSideField(g.sideFind, sideFind_);
+    {  // a lens
+        const D2D1_POINT_2F c{g.sideFind.left + 16.f, (g.sideFind.top + g.sideFind.bottom) / 2};
+        brush_->SetColor(Color(kSecondary));
+        target_->DrawEllipse(D2D1::Ellipse({c.x - 1.f, c.y - 1.f}, 4.5f, 4.5f), brush_.get(), 1.4f);
+        Line({c.x + 2.5f, c.y + 2.5f}, {c.x + 5.5f, c.y + 5.5f}, kSecondary, 1.4f);
     }
-    Text(L"Значения хранятся зашифрованными. В чат уходят только имена.",
-         small_.get(),
-         D2D1::RectF(g.panel.left + kPanelPad, g.panel.top + 44, g.panel.right - kPanelPad, g.panel.top + 44 + kSecretsNote),
-         kSecondary);
+    if (!archive) {
+        Fill(g.sideAdd, 8.f, kAccent, hover_.target == Target::SecretAdd ? 0.85f : 1.f);
+        Text(L"Добавить", button_.get(), g.sideAdd, kPrimary);
+    }
+    target_->PushAxisAlignedClip(g.sideList, D2D1_ANTIALIAS_MODE_ALIASED);
+    if (archive) {
+        PaintArchive(g);
+    } else {
+        PaintSecrets(g);
+    }
+    target_->PopAxisAlignedClip();
+    PaintBar(g, Scroller::Side);
+}
 
-    const std::vector<SecretLine> lines = SecretLines();
-    if (lines.empty()) {
-        Text(L"Секретов пока нет.", ui_.get(),
-             D2D1::RectF(g.panel.left + kPanelPad, g.secretsTop, g.panel.right - kPanelPad, g.secretsTop + 28), kSecondary);
+// The slot a field stands in, with an accent border while the caret is there.
+void ChatWindow::PaintSideField(const D2D1_RECT_F& slot, HWND field) {
+    Fill(slot, 8.f, kRaised);
+    if (GetFocus() == field) {
+        brush_->SetColor(Color(kAccent, 0.75f));
+        const D2D1_RECT_F edge = D2D1::RectF(slot.left + 0.5f, slot.top + 0.5f, slot.right - 0.5f, slot.bottom - 0.5f);
+        target_->DrawRoundedRectangle(D2D1::RoundedRect(edge, 7.5f, 7.5f), brush_.get(), 1.f);
     }
-    const size_t fit = SecretRowsFit(g);
-    secretsFirst_ = ClampFirst(secretsFirst_, lines.size(), fit);
-    const size_t shown = std::min(lines.size() - secretsFirst_, fit);
-    PaintBar(g, Scroller::Secrets);
-    for (size_t slot = 0; slot < shown; ++slot) {
-        const size_t i = secretsFirst_ + slot;
-        const D2D1_RECT_F row = SecretRowRect(g, slot);
-        if (lines[i].header) {
-            // A heading sits low in its row, so the empty top is the gap between groups.
-            Text(ToWide(lines[i].name), small_.get(),
-                 D2D1::RectF(row.left + 10, row.top + 18, row.right - 8, row.bottom), kSecondary);
+}
+
+void ChatWindow::PaintMini(Mini icon, const D2D1_RECT_F& rect, bool on) {
+    if (on) {
+        Fill(rect, 6.f, icon == Mini::Close ? kRaised : kLine);
+    }
+    const D2D1_POINT_2F c{(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2};
+    const uint32_t color = !on ? kSecondary : icon == Mini::Bin ? kDanger : kPrimary;
+    const auto line = [&](float x1, float y1, float x2, float y2) {
+        Line({c.x + x1, c.y + y1}, {c.x + x2, c.y + y2}, color, 1.4f);
+    };
+    switch (icon) {
+    case Mini::Close:
+        line(-4.f, -4.f, 4.f, 4.f);
+        line(-4.f, 4.f, 4.f, -4.f);
+        break;
+    case Mini::Bin:
+        line(-5.f, -3.5f, 5.f, -3.5f);
+        line(-2.f, -5.5f, 2.f, -5.5f);
+        line(-4.f, -3.5f, -3.2f, 5.f);
+        line(4.f, -3.5f, 3.2f, 5.f);
+        line(-3.2f, 5.f, 3.2f, 5.f);
+        break;
+    case Mini::Copy:  // a sheet, and the corner of the one under it
+        brush_->SetColor(Color(color));
+        target_->DrawRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(c.x - 2.5f, c.y - 2.5f, c.x + 5.5f, c.y + 5.5f), 1.8f, 1.8f), brush_.get(), 1.4f);
+        line(-5.5f, 2.f, -5.5f, -5.5f);
+        line(-5.5f, -5.5f, 2.f, -5.5f);
+        break;
+    case Mini::Open:  // a prompt ">_"
+        line(-5.f, -4.f, -1.f, 0.f);
+        line(-5.f, 4.f, -1.f, 0.f);
+        line(1.f, 4.f, 5.f, 4.f);
+        break;
+    case Mini::Back:  // an arrow round to the left
+        line(-5.f, -2.f, 4.f, -2.f);
+        line(4.f, -2.f, 4.f, 4.f);
+        line(4.f, 4.f, -2.f, 4.f);
+        line(-5.f, -2.f, -2.f, -5.f);
+        line(-5.f, -2.f, -2.f, 1.f);
+        break;
+    }
+}
+
+// The names, the pointed-at row's icons and the form. A value is never painted into this window.
+void ChatWindow::PaintSecrets(const Geometry& g) {
+    if (secretForm_) {
+        PaintSecretForm(g);
+    } else if (g.sideItems.empty()) {
+        Text(sideQuery_.empty() ? L"Секретов пока нет" : L"Ничего не найдено", ui_.get(),
+             D2D1::RectF(g.side.left + kSidePad + 8, g.sideList.top, g.side.right - kSidePad, g.sideList.top + kSideLabel),
+             kSecondary);
+        return;
+    }
+    const std::vector<SecretLine> lines = SecretLines();
+    for (const SideItem& item : g.sideItems) {
+        const D2D1_RECT_F& r = item.rect;
+        if (item.index >= lines.size() || r.bottom <= g.sideList.top || r.top >= g.sideList.bottom) {
             continue;
         }
-        const std::string& name = lines[i].name;
-        const bool server = name.starts_with("ssh ") && ServerSecretName(name) == name;
-        const bool onRow = (hover_.target == Target::SecretRow || hover_.target == Target::SecretDelete ||
-                            hover_.target == Target::SecretOpen) &&
-                           hover_.row == i;
-        if (onRow || name == editingSecret_) {
-            Fill(row, 8.f, kRaised);
+        const SecretLine& line = lines[item.index];
+        if (item.what == SideItem::What::Header) {
+            Text(ToWide(line.name), smallLine_.get(), D2D1::RectF(r.left + 8, r.top, r.right - 8, r.bottom), kSecondary);
+            continue;
         }
-        if (name == editingSecret_) {  // the one in the form: a mark at its left edge
-            Fill(D2D1::RectF(row.left, row.top + 8, row.left + 3, row.bottom - 8), 1.5f, kAccent);
+        const Target at = hover_.target;
+        const bool mine = hover_.row == item.index && (at == Target::SecretRow || at == Target::SecretDelete ||
+                                                       at == Target::SecretCopy || at == Target::SecretOpen ||
+                                                       at == Target::SecretBack);
+        if (mine) {
+            Fill(r, 8.f, kRaised);
         }
-        const D2D1_RECT_F titleBand = lines[i].hint.empty()
-                                          ? D2D1::RectF(row.left + 10, row.top, row.right - 100, row.bottom)
-                                          : D2D1::RectF(row.left + 10, row.top + 1, row.right - 100, row.top + 24);
-        Text(ToWide(lines[i].title.empty() ? name : lines[i].title), ui_.get(), titleBand, kPrimary);
-        if (!lines[i].hint.empty()) {
-            Text(ToWide(lines[i].hint), small_.get(),
-                 D2D1::RectF(row.left + 10, row.top + 24, row.right - 100, row.bottom), kSecondary);
+        const std::wstring title = ToWide(line.title.empty() ? line.name : line.title);
+        if (line.gone) {
+            Text(L"Вернуть", uiRight_.get(), D2D1::RectF(r.right - 84, r.top, r.right - 8, r.bottom),
+                 mine ? kPrimary : kAccent);
+            Text(title + L": удалено", ui_.get(), D2D1::RectF(r.left + 8, r.top, r.right - 88, r.bottom), kSecondary);
+            continue;
         }
-        bool byKey = false;  // a server with no password: the keys in ~\.ssh
+        const bool server = IsServerSecret(line.name);
+        std::wstring hint = ToWide(line.hint);
+        if (hint == title) {
+            hint.clear();
+        }
         if (server) {
-            if (std::optional<std::string> value = secrets_.Get(name)) {
-                byKey = value->empty();
-                SecureZeroMemory(value->data(), value->size());
+            std::optional<std::string> value = secrets_.Get(line.name);
+            if (value && value->empty()) {  // no password: the keys in ~\.ssh
+                hint += hint.empty() ? L"вход по ключу" : L", вход по ключу";
             }
+            WipeText(value);
         }
-        const D2D1_RECT_F status = lines[i].hint.empty()
-                                       ? D2D1::RectF(row.right - 96, row.top, row.right - 40, row.bottom)
-                                       : D2D1::RectF(row.right - 96, row.top + 1, row.right - 40, row.top + 24);
-        if (lines[i].leaked) {
-            Text(L"утёк", uiRight_.get(), status, kDanger);
+        float right = r.right - 8;
+        if (mine) {
+            PaintMini(Mini::Bin, SideMini(r, 0), at == Target::SecretDelete);
+            PaintMini(Mini::Copy, SideMini(r, 1), at == Target::SecretCopy);
+            if (server) {
+                PaintMini(Mini::Open, SideMini(r, 2), at == Target::SecretOpen);
+            }
+            right = SideMini(r, server ? 2 : 1).left - 6;
+        }
+        if (line.leaked) {
+            const std::wstring leaked = L"утёк, замени";
+            const float from = right - TextWidth(leaked, smallLine_.get()) - 2;
+            Text(leaked, smallLine_.get(), D2D1::RectF(from, r.top, right, r.bottom), kDanger);
+            right = from - 8;
+        }
+        if (hint.empty()) {
+            Text(title, ui_.get(), D2D1::RectF(r.left + 8, r.top, right, r.bottom), kPrimary);
         } else {
-            Text(byKey ? L"ключ" : L"••••••••", uiRight_.get(), status, kSecondary);
-        }
-        if (onRow && server) {  // a prompt ">_": open the terminal
-            const D2D1_RECT_F open = SecretOpenRect(row);
-            const bool hot = hover_.target == Target::SecretOpen;
-            const D2D1_POINT_2F c{(open.left + open.right) / 2, (open.top + open.bottom) / 2};
-            const uint32_t color = hot ? kPrimary : kSecondary;
-            Line({c.x - 5.f, c.y - 4.f}, {c.x - 1.f, c.y}, color, 1.4f);
-            Line({c.x - 5.f, c.y + 4.f}, {c.x - 1.f, c.y}, color, 1.4f);
-            Line({c.x + 1.f, c.y + 4.f}, {c.x + 5.f, c.y + 4.f}, color, 1.4f);
-        }
-        if (onRow) {  // a bin
-            const D2D1_RECT_F bin = SecretDeleteRect(row);
-            const bool danger = hover_.target == Target::SecretDelete;
-            const D2D1_POINT_2F c{(bin.left + bin.right) / 2, (bin.top + bin.bottom) / 2};
-            const uint32_t color = danger ? kDanger : kSecondary;
-            Line({c.x - 5.f, c.y - 3.5f}, {c.x + 5.f, c.y - 3.5f}, color, 1.4f);
-            Line({c.x - 2.f, c.y - 5.5f}, {c.x + 2.f, c.y - 5.5f}, color, 1.4f);
-            Line({c.x - 4.f, c.y - 3.5f}, {c.x - 3.2f, c.y + 5.f}, color, 1.4f);
-            Line({c.x + 4.f, c.y - 3.5f}, {c.x + 3.2f, c.y + 5.f}, color, 1.4f);
-            Line({c.x - 3.2f, c.y + 5.f}, {c.x + 3.2f, c.y + 5.f}, color, 1.4f);
+            Text(title, ui_.get(), D2D1::RectF(r.left + 8, r.top + 4, right, r.top + 23), kPrimary);
+            Text(hint, smallLine_.get(), D2D1::RectF(r.left + 8, r.top + 22, right, r.top + 40), kSecondary);
         }
     }
+}
 
-    Fill(g.nameField, 8.f, kRaised);
-    Fill(g.valueField, 8.f, kRaised);
-    const std::wstring name = Trimmed(FieldText(nameEdit_));
-    const bool ready = !name.empty();
-    const bool editing = !editingSecret_.empty();
-    const bool replacing = ready && (editing || secrets_.Has(ToUtf8(name)));
-    Fill(g.saveButton, 8.f, ready ? kAccent : kRaised, ready && hover_.target == Target::SecretSave ? 0.85f : 1.f);
-    Text(editing ? L"Сохранить" : (replacing ? L"Обновить" : L"Добавить"), button_.get(), g.saveButton,
-         ready ? kPrimary : kSecondary);
-    if (editing) {
-        Fill(g.secretCancel, 8.f, hover_.target == Target::SecretCancel ? kLine : kRaised);
-        Text(L"Отмена", button_.get(), g.secretCancel, kPrimary);
+void ChatWindow::PaintSecretForm(const Geometry& g) {
+    const SecretForm& form = g.form;
+    if (form.box.right <= form.box.left) {
+        return;
+    }
+    Fill(form.box, 10.f, kCard);
+    brush_->SetColor(Color(kLine));
+    target_->DrawRoundedRectangle(
+        D2D1::RoundedRect(D2D1::RectF(form.box.left + 0.5f, form.box.top + 0.5f, form.box.right - 0.5f, form.box.bottom - 0.5f),
+                          9.5f, 9.5f),
+        brush_.get(), 1.f);
+    if (form.kindToken.right > form.kindToken.left) {
+        Fill(D2D1::RectF(form.kindToken.left - 3, form.kindToken.top - 3, form.kindServer.right + 3, form.kindServer.bottom + 3),
+             9.f, kPanel);
+        const auto kind = [&](const D2D1_RECT_F& rect, const wchar_t* text, bool chosen, size_t row) {
+            if (chosen) {
+                Fill(rect, 7.f, kLine);
+            }
+            const bool pointed = hover_.target == Target::SecretKind && hover_.row == row;
+            Text(text, button_.get(), rect, chosen || pointed ? kPrimary : kSecondary);
+        };
+        kind(form.kindToken, L"Ключ или токен", !formServer_, 0);
+        kind(form.kindServer, L"Сервер", formServer_, 1);
+    }
+    const auto field = [&](const wchar_t* label, const D2D1_RECT_F& slot, HWND edit) {
+        Text(label, smallLine_.get(), D2D1::RectF(slot.left, slot.top - 20, slot.right, slot.top - 4), kSecondary);
+        PaintSideField(slot, edit);
+    };
+    if (formServer_) {
+        field(L"Как называть в списке", form.name, nameEdit_);
+        field(L"Адрес", form.address, addressEdit_);
+        field(L"Порт", form.port, portEdit_);
+        field(L"Пароль", form.value, valueEdit_);
+    } else {
+        field(L"Значение", form.value, valueEdit_);
+        field(L"Имя", form.name, nameEdit_);
     }
     {  // the eye: shows the value, struck through while it is hidden
         const bool active = hover_.target == Target::SecretEye;
         if (active) {
-            Fill(g.secretEye, 6.f, kLine);
+            Fill(form.eye, 6.f, kLine);
         }
-        const D2D1_POINT_2F c{(g.secretEye.left + g.secretEye.right) / 2, (g.secretEye.top + g.secretEye.bottom) / 2};
+        const D2D1_POINT_2F c{(form.eye.left + form.eye.right) / 2, (form.eye.top + form.eye.bottom) / 2};
         const uint32_t color = active || showValue_ ? kPrimary : kSecondary;
         brush_->SetColor(Color(color));
         target_->DrawEllipse(D2D1::Ellipse(c, 7.f, 4.f), brush_.get(), 1.3f);
@@ -7468,6 +8227,50 @@ void ChatWindow::PaintSecrets(const Geometry& g) {
         if (!showValue_) {
             Line({c.x - 6.f, c.y + 5.f}, {c.x + 6.f, c.y - 5.f}, color, 1.3f);
         }
+    }
+    const FormState state = FormSays();
+    Text(state.note, smallLine_.get(), form.note, kSecondary);
+    Fill(form.save, 8.f, state.ready ? kAccent : kRaised, state.ready && hover_.target == Target::SecretSave ? 0.85f : 1.f);
+    Text(state.go, button_.get(), form.save, state.ready ? kPrimary : kSecondary);
+    Fill(form.cancel, 8.f, hover_.target == Target::SecretCancel ? kLine : kRaised);
+    Text(L"Отмена", button_.get(), form.cancel, kPrimary);
+}
+
+void ChatWindow::PaintArchive(const Geometry& g) {
+    if (g.sideItems.empty()) {
+        Text(sideQuery_.empty() ? L"Пусто. Сюда попадают удалённые чаты." : L"Ничего не найдено", ui_.get(),
+             D2D1::RectF(g.side.left + kSidePad + 8, g.sideList.top, g.side.right - kSidePad, g.sideList.top + kSideLabel),
+             kSecondary);
+        return;
+    }
+    for (const SideItem& item : g.sideItems) {
+        const D2D1_RECT_F& r = item.rect;
+        if (item.index >= archive_.size() || r.bottom <= g.sideList.top || r.top >= g.sideList.bottom) {
+            continue;
+        }
+        const ArchivedChat& chat = archive_[item.index];
+        const Target at = hover_.target;
+        const bool mine = hover_.row == item.index && (at == Target::ArchiveRow || at == Target::ArchiveErase ||
+                                                       at == Target::ArchiveBack);
+        const bool open = readingArchive_ && *readingArchive_ == chat.id;
+        if (mine || open) {
+            Fill(r, 8.f, kRaised);
+        }
+        if (open) {  // the one being read
+            Fill(D2D1::RectF(r.left + 2, r.top + 12, r.left + 5, r.bottom - 12), 1.5f, kAccent);
+        }
+        AgentIcon({r.left + 18.f, (r.top + r.bottom) / 2}, 6.f, !chat.parts.empty() && chat.parts.back().grok);
+        float right = r.right - 8;
+        if (mine) {
+            PaintMini(Mini::Bin, SideMini(r, 0), at == Target::ArchiveErase);
+            PaintMini(Mini::Back, SideMini(r, 1), at == Target::ArchiveBack);
+            right = SideMini(r, 1).left - 6;
+        }
+        const FILETIME last{static_cast<DWORD>(chat.last), static_cast<DWORD>(chat.last >> 32)};
+        Text(chat.title.empty() ? std::wstring(L"Без названия") : chat.title, ui_.get(),
+             D2D1::RectF(r.left + 34, r.top + 4, right, r.top + 23), kPrimary);
+        Text(ArchiveProject(chat) + L", " + Age(last), smallLine_.get(),
+             D2D1::RectF(r.left + 34, r.top + 22, right, r.top + 40), kSecondary);
     }
 }
 
@@ -7558,6 +8361,9 @@ void ChatWindow::AddTerminalTab(const std::string& server) {
     activeTab_ = tabs_.size() - 1;
     selAnchor_.reset();
     selEnd_.reset();
+    if (!terminalOpen_) {  // first the panel: a closed one has no width, and a console begun at 10 columns stays there
+        SetTerminalOpen(true);
+    }
     StartShell(*tabs_.back());
     PlacePreview();
     Refresh();
@@ -7675,6 +8481,9 @@ void ChatWindow::SetTerminalOpen(bool open) {
         return;
     }
     ClosePopup();
+    if (open) {
+        SetSide(SideView::None);  // the terminal takes the sidebar's place, and the column's with it
+    }
     terminalOpen_ = open;
     sidebarWithTerm_ = false;  // it opens in the sidebar's place and gives it back when it closes
     hover_ = {};
@@ -9736,7 +10545,6 @@ void ChatWindow::SetWorkspace(const std::wstring& path) {
     folderName_ = ProjectName(folder);
     runner_->tools.SetCwd(folder);
     const bool general = folder == DefaultWorkspace();
-    projectsTab_ = !general;  // the list shows the open chat's side
     settings_.workspace = general ? std::wstring() : folder;
     if (!general && known == settings_.projects.end()) {
         settings_.projects.push_back(folder);
@@ -9998,8 +10806,202 @@ void ChatWindow::PaintPanel(const D2D1_RECT_F& rect) {
 }
 
 size_t ChatWindow::SidebarRows(const Geometry& g) {
-    const float room = g.listBottom - g.listTop;
+    const float room = g.listBottom - g.listTop - 3.f;  // a little under the last row: its card's rounded end
     return room < kHistoryRow ? 0 : static_cast<size_t>(room / kHistoryRow);
+}
+
+void ChatWindow::Chevron(D2D1_POINT_2F c, bool open, uint32_t color) {
+    if (open) {
+        Line({c.x - 4.f, c.y - 2.f}, {c.x, c.y + 2.f}, color, 1.4f);
+        Line({c.x, c.y + 2.f}, {c.x + 4.f, c.y - 2.f}, color, 1.4f);
+    } else {
+        Line({c.x - 2.f, c.y - 4.f}, {c.x + 2.f, c.y}, color, 1.4f);
+        Line({c.x + 2.f, c.y}, {c.x - 2.f, c.y + 4.f}, color, 1.4f);
+    }
+}
+
+// The list's small marks, each in a 16-box around c: sheets (the projects), a rack (the servers), a pencil on a page
+// (a new chat), a prompt (a terminal).
+void ChatWindow::SideGlyph(Glyph glyph, D2D1_POINT_2F c, uint32_t color) {
+    const auto draw = [&](std::initializer_list<D2D1_POINT_2F> points, bool closed = false) {
+        wil::com_ptr<ID2D1PathGeometry> path;
+        wil::com_ptr<ID2D1GeometrySink> sink;
+        if (FAILED(d2d_->CreatePathGeometry(path.put())) || FAILED(path->Open(sink.put()))) {
+            return;
+        }
+        bool first = true;
+        for (const D2D1_POINT_2F& point : points) {
+            const D2D1_POINT_2F at{c.x - 8.f + point.x, c.y - 8.f + point.y};
+            if (first) {
+                sink->BeginFigure(at, D2D1_FIGURE_BEGIN_HOLLOW);
+            } else {
+                sink->AddLine(at);
+            }
+            first = false;
+        }
+        sink->EndFigure(closed ? D2D1_FIGURE_END_CLOSED : D2D1_FIGURE_END_OPEN);
+        if (SUCCEEDED(sink->Close())) {
+            brush_->SetColor(Color(color));
+            target_->DrawGeometry(path.get(), brush_.get(), 1.4f, round_.get());
+        }
+    };
+    switch (glyph) {
+    case Glyph::Layers:
+        draw({{8.f, 2.f}, {14.f, 5.f}, {8.f, 8.f}, {2.f, 5.f}}, true);
+        draw({{2.f, 8.f}, {8.f, 11.f}, {14.f, 8.f}});
+        draw({{2.f, 11.f}, {8.f, 14.f}, {14.f, 11.f}});
+        break;
+    case Glyph::Rack:
+        for (const float top : {2.5f, 9.f}) {
+            brush_->SetColor(Color(color));
+            target_->DrawRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(c.x - 5.5f, c.y - 8.f + top, c.x + 5.5f, c.y - 3.5f + top), 1.2f, 1.2f),
+                brush_.get(), 1.4f);
+            target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(c.x - 2.8f, c.y - 5.75f + top), 0.9f, 0.9f), brush_.get());
+        }
+        break;
+    case Glyph::Pen:
+        draw({{7.5f, 3.f}, {3.6f, 3.f}, {2.5f, 4.1f}, {2.5f, 12.4f}, {3.6f, 13.5f}, {11.9f, 13.5f}, {13.f, 12.4f}, {13.f, 8.5f}});
+        draw({{6.5f, 9.5f}, {7.f, 7.5f}, {12.3f, 2.2f}, {13.8f, 3.7f}, {8.5f, 9.f}}, true);
+        break;
+    case Glyph::Prompt:
+        draw({{3.f, 4.5f}, {6.5f, 8.f}, {3.f, 11.5f}});
+        draw({{8.5f, 11.5f}, {13.f, 11.5f}});
+        break;
+    }
+}
+
+void ChatWindow::PaintPlus(const D2D1_RECT_F& button, bool on) {
+    if (on) {
+        Fill(button, 6.f, kLine);
+    }
+    const D2D1_POINT_2F c{(button.left + button.right) / 2, (button.top + button.bottom) / 2};
+    const uint32_t color = on ? kPrimary : kSecondary;
+    Line({c.x - 5.f, c.y}, {c.x + 5.f, c.y}, color, 1.5f);
+    Line({c.x, c.y - 5.f}, {c.x, c.y + 5.f}, color, 1.5f);
+}
+
+// A folder that is folded hides its chats: one that answers aside, or waits for a word, keeps its dot on the folder.
+bool ChatWindow::PaintSignal(const Project& project, D2D1_POINT_2F c) {
+    bool waiting = false;
+    bool busy = false;
+    for (const SessionInfo& session : project.sessions) {
+        const Parked* parked = ParkedChat(project.folder, session);
+        if (parked == nullptr) {
+            continue;
+        }
+        if (std::ranges::any_of(parked->feed, [](const FeedItem& item) {
+                return item.kind == Kind::Approval && item.verdict == Verdict::Pending;
+            })) {
+            waiting = true;
+        } else if (parked->busy) {
+            busy = true;
+        }
+    }
+    if (!waiting && !busy) {
+        return false;
+    }
+    float alpha = 1.f;
+    if (!waiting) {
+        const auto ticks = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now().time_since_epoch())
+                               .count();
+        alpha = 0.35f + 0.65f * (0.5f + 0.5f * std::sin(static_cast<float>(ticks % 1200) / 1200.f * 2.f *
+                                                         std::numbers::pi_v<float>));
+    }
+    brush_->SetColor(Color(waiting ? kWaiting : kAccent, alpha));
+    target_->FillEllipse(D2D1::Ellipse(c, 3.5f, 3.5f), brush_.get());
+    return true;
+}
+
+// Each section stands on a card of its own, from its title to the last of its rows. A chat held over the general
+// chats' card goes there, so the whole card says it.
+void ChatWindow::PaintCards(const Geometry& g) {
+    const auto top = [&](size_t row) {
+        return g.listTop + (static_cast<float>(row) - static_cast<float>(firstRow_)) * kHistoryRow;
+    };
+    for (size_t row = 0; row < rows_.size();) {
+        size_t end = row + 1;
+        while (end < rows_.size() && rows_[end].session != kTitle) {
+            ++end;
+        }
+        const D2D1_RECT_F card =
+            D2D1::RectF(g.sidebar.left + 6, top(row) + kCardGap, g.sidebar.right - 6, top(end) + 2.f);
+        if (card.bottom > g.listTop && card.top < g.listBottom) {
+            Fill(card, 10.f, kCard);
+            if (listGrab_ && listGrab_->on && listGrab_->into && *listGrab_->into == row) {
+                brush_->SetColor(Color(kAccent));
+                target_->DrawRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(card.left + 0.5f, card.top + 0.5f, card.right - 0.5f, card.bottom - 0.5f),
+                                      10.f, 10.f),
+                    brush_.get(), 1.f);
+            }
+        }
+        row = end;
+    }
+}
+
+// A section's title: its mark and name; at its end what is made there (a chat, always; a project, under the
+// pointer). Folded, it says how many it hides; unfolded, its fold mark shows only under the pointer.
+void ChatWindow::PaintTitle(size_t row, const D2D1_RECT_F& r, bool hovered) {
+    const SideRow& side = rows_[row];
+    const D2D1_RECT_F line = D2D1::RectF(r.left, r.top + kCardGap + 1.f, r.right, r.bottom);
+    const float middle = (line.top + line.bottom) / 2;
+    if (searchFocus_ && row == selected_) {  // the keyboard is on it
+        Fill(line, 8.f, kRaised);
+    }
+    const D2D1_POINT_2F mark{r.left + 14.f, middle};
+    std::wstring name;
+    size_t count = 0;
+    switch (side.section) {
+    case Section::Chats:
+        ProjectIcon(mark, true, kSecondary);
+        name = L"Чаты";
+        count = projects_[side.project].sessions.size();
+        break;
+    case Section::Projects:
+        SideGlyph(Glyph::Layers, mark, kSecondary);
+        name = L"Проекты";
+        break;
+    case Section::Servers:
+        SideGlyph(Glyph::Rack, mark, kSecondary);
+        name = L"Серверы";
+        count = servers_.size();
+        break;
+    case Section::Archive:
+        ArchiveIcon(mark, kSecondary);
+        name = L"Архив";
+        break;
+    }
+    float right = r.right - 8.f;
+    const D2D1_RECT_F button = ProjectNewRect(row, r);
+    if (side.section == Section::Chats) {
+        const bool on = hovered && hover_.target == Target::ProjectNew;
+        if (on) {
+            Fill(button, 6.f, kLine);
+        }
+        SideGlyph(Glyph::Pen, {(button.left + button.right) / 2, middle}, on ? kPrimary : kAccent);
+        right = button.left - 4.f;
+    } else if (side.section == Section::Projects && hovered) {
+        PaintPlus(button, hover_.target == Target::AddProject);
+        right = button.left - 4.f;
+    }
+    const std::wstring key = FoldKey(row);
+    const bool folded = !key.empty() && ProjectFolded(key);
+    if (!key.empty() && (folded || hovered)) {
+        Chevron({right - 8.f, middle}, !folded, kSecondary);
+        right -= 20.f;
+    }
+    if (folded) {
+        const std::wstring hidden = std::to_wstring(count);
+        const float width = TextWidth(hidden, uiRight_.get());
+        Text(hidden, uiRight_.get(), D2D1::RectF(right - width, line.top, right, line.bottom), kSecondary);
+        right -= width + 6.f;
+        if (side.section == Section::Chats && PaintSignal(projects_[side.project], {right - 5.f, middle})) {
+            right -= 14.f;
+        }
+    }
+    Text(name, uiBold_.get(), D2D1::RectF(r.left + 28, line.top, right, line.bottom), kPrimary);
 }
 
 void ChatWindow::PaintSidebar(const Geometry& g) {
@@ -10008,54 +11010,14 @@ void ChatWindow::PaintSidebar(const Geometry& g) {
     }
     Solid(g.sidebar, kPanel);
     Separator(g.sidebar.right, g.sidebar.top, g.sidebar.bottom);
-    if (secretsOpen_) {
-        PaintSecrets(g);
-        return;
-    }
 
-    {  // The switch: the general chats | the projects, as Claude's app switches its modes; the shown one is raised.
-        // A search looks through both, so then neither is. A dot on a tab: a chat answering aside is in it.
-        Fill(g.tabs, 10.f, Mix(kPanel, kRaised, 0.6f));
-        const bool searching = !searchText_.empty();
-        for (size_t tab = 0; tab < g.sideTabs.size(); ++tab) {
-            const D2D1_RECT_F r = g.sideTabs[tab];
-            const bool projects = tab == 1;
-            const bool shown = !searching && projects == projectsTab_;
-            const bool hovered = hover_.target == Target::SideTab && hover_.row == tab;
-            if (shown) {
-                Fill(r, 8.f, kLine);
-            } else if (hovered) {
-                Fill(r, 8.f, kLine, 0.5f);
-            }
-            const uint32_t color = shown || hovered ? kPrimary : kSecondary;
-            const std::wstring name = projects ? L"Проекты" : L"Чаты";
-            const float nameWidth = TextWidth(name, uiBold_.get());
-            constexpr float kIconBox = 22.f;  // room for the mark: about 20 DIPs across at kTabIcon
-            const float left = (r.left + r.right - (kIconBox + 6.f + nameWidth)) / 2;
-            const float middle = (r.top + r.bottom) / 2;
-            // A folder for the projects: they are folders on this computer. GitHub's mark stays on the connect screen.
-            ProjectIcon({left + kIconBox / 2, middle}, !projects, color, kTabIcon);
-            Text(name, uiBold_.get(), D2D1::RectF(left + kIconBox + 6.f, r.top, r.right, r.bottom), color);
-            if (!shown && ParkedIn(projects)) {
-                brush_->SetColor(Color(kAccent));
-                target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(r.right - 9.f, r.top + 9.f), 3.5f, 3.5f), brush_.get());
-            }
-        }
+    // Search is drawn here, quiet until it is pointed at. The caret is the bar after the typed text (append and
+    // backspace only).
+    const bool searching = !searchText_.empty();
+    if (searchFocus_ || searching || hover_.target == Target::SidebarSearch) {
+        Fill(g.search, 8.f, kRaised);
     }
-
-    {  // before the search: a new chat; on the projects' tab, a new project (a folder or a GitHub repository)
-        const D2D1_RECT_F button = projectsTab_ ? g.addProject : g.newItem;
-        const bool active = hover_.target == (projectsTab_ ? Target::AddProject : Target::NewChat);
-        Fill(button, 8.f, active ? kLine : kRaised);
-        const D2D1_POINT_2F c{(button.left + button.right) / 2, (button.top + button.bottom) / 2};
-        const uint32_t color = active ? kPrimary : kAccent;
-        Line({c.x - 5.f, c.y}, {c.x + 5.f, c.y}, color, 1.5f);
-        Line({c.x, c.y - 5.f}, {c.x, c.y + 5.f}, color, 1.5f);
-    }
-
-    // Search is drawn here. The caret is the bar after the typed text (append and backspace only).
-    Fill(g.search, 8.f, kRaised);
-    if (searchFocus_ || !searchText_.empty()) {  // typed into, or filtering the list: then chats are hidden
+    if (searchFocus_ || searching) {  // typed into, or filtering the list: then chats are hidden
         brush_->SetColor(Color(kAccent, searchFocus_ ? 0.75f : 0.45f));
         target_->DrawRoundedRectangle(D2D1::RoundedRect(g.search, 8.f, 8.f), brush_.get(), 1.f);
     }
@@ -10075,7 +11037,7 @@ void ChatWindow::PaintSidebar(const Geometry& g) {
         target_->DrawEllipse(D2D1::Ellipse({c.x - 1.f, c.y - 1.f}, 4.5f, 4.5f), brush_.get(), 1.4f);
         Line({c.x + 2.5f, c.y + 2.5f}, {c.x + 5.5f, c.y + 5.5f}, kSecondary, 1.4f);
     }
-    const D2D1_RECT_F field = D2D1::RectF(g.search.left + 34, g.search.top,
+    const D2D1_RECT_F field = D2D1::RectF(g.search.left + 32, g.search.top,
                                           searchText_.empty() ? g.search.right - 10 : SearchClearRect(g).left - 4,
                                           g.search.bottom);
     std::wstring shown;
@@ -10133,8 +11095,16 @@ void ChatWindow::PaintSidebar(const Geometry& g) {
                  D2D1::RectF(g.account.left + 44, g.account.top, g.account.right - 8, g.account.bottom), kPrimary);
         }
     }
+    {  // the archive: the deleted chats
+        const bool active = hover_.target == Target::Archive || side_ == SideView::Archive;
+        if (active) {
+            Fill(g.archive, 8.f, kRaised);
+        }
+        ArchiveIcon({(g.archive.left + g.archive.right) / 2, (g.archive.top + g.archive.bottom) / 2},
+                    active ? kPrimary : kSecondary);
+    }
     {  // the way to the secrets
-        const bool active = hover_.target == Target::Secrets;
+        const bool active = hover_.target == Target::Secrets || side_ == SideView::Secrets;
         if (active) {
             Fill(g.secrets, 8.f, kRaised);
         }
@@ -10194,10 +11164,10 @@ void ChatWindow::PaintSidebar(const Geometry& g) {
     firstRow_ = ClampFirst(firstRow_, rows_.size(), SidebarRows(g));
     const size_t last = std::min(rows_.size(), firstRow_ + SidebarRows(g));
     const bool sliding = !rowFrom_.empty() || (listGrab_ && listGrab_->on);
-    if (sliding) {  // a row on its way stays within the list
-        target_->PushAxisAlignedClip(D2D1::RectF(g.sidebar.left, g.listTop, g.sidebar.right, g.listBottom),
-                                     D2D1_ANTIALIAS_MODE_ALIASED);
-    }
+    // The cards run on past the list's ends, and a row on its way stays within it.
+    target_->PushAxisAlignedClip(D2D1::RectF(g.sidebar.left, g.listTop, g.sidebar.right, g.listBottom),
+                                 D2D1_ANTIALIAS_MODE_ALIASED);
+    PaintCards(g);
     for (size_t row = firstRow_; row < last; ++row) {
         D2D1_RECT_F r = SideRowRect(g, row);
         if (sliding) {
@@ -10207,13 +11177,52 @@ void ChatWindow::PaintSidebar(const Geometry& g) {
         }
         // The lit rows keep a gap between them, so the open chat and a hovered head do not run into one.
         const auto lit = [](const D2D1_RECT_F& rect) { return D2D1::RectF(rect.left, rect.top + 2.f, rect.right, rect.bottom - 2.f); };
-        const Project& project = projects_[rows_[row].project];
         const bool held = listGrab_ && listGrab_->on && listGrab_->row == row;
         const bool dropOn = listGrab_ && listGrab_->on && listGrab_->into && *listGrab_->into == row;
         const bool hovered = (hover_.target == Target::HistoryRow || hover_.target == Target::ProjectRow ||
                               hover_.target == Target::ProjectNew || hover_.target == Target::ChatMore ||
-                              hover_.target == Target::DraftRow) &&
+                              hover_.target == Target::DraftRow || hover_.target == Target::SectionRow ||
+                              hover_.target == Target::AddProject || hover_.target == Target::ShowMore ||
+                              hover_.target == Target::ServerRow) &&
                              hover_.row == row;
+        const SideRow& side = rows_[row];
+        if (side.session == kTitle) {
+            PaintTitle(row, r, hovered);
+            continue;
+        }
+        if (side.section == Section::Servers || side.session == kOffer || side.session == kMore) {
+            const bool raised = hovered || (searchFocus_ && row == selected_);
+            if (raised) {
+                Fill(lit(r), 8.f, kRaised);
+            }
+            const float y = (r.top + r.bottom) / 2;
+            if (side.section == Section::Servers && servers_[side.session].gone) {  // just deleted: a click returns it
+                Text(L"Сервер удалён", ui_.get(), D2D1::RectF(r.left + 28, r.top, r.right - 84, r.bottom), kSecondary);
+                Text(L"Вернуть", uiRight_.get(), D2D1::RectF(r.right - 84, r.top, r.right - 10, r.bottom),
+                     hovered ? kPrimary : kAccent);
+            } else if (side.section == Section::Servers) {
+                SideGlyph(Glyph::Prompt, {r.left + 14.f, y}, raised ? kPrimary : kSecondary);
+                Text(servers_[side.session].title, ui_.get(), D2D1::RectF(r.left + 28, r.top, r.right - 8, r.bottom),
+                     raised ? kPrimary : Mix(kSecondary, kPrimary, 0.3f));
+            } else if (side.session == kOffer) {
+                Line({r.left + 9.f, y}, {r.left + 19.f, y}, raised ? kPrimary : kSecondary, 1.5f);
+                Line({r.left + 14.f, y - 5.f}, {r.left + 14.f, y + 5.f}, raised ? kPrimary : kSecondary, 1.5f);
+                Text(L"Добавить проект", ui_.get(), D2D1::RectF(r.left + 28, r.top, r.right - 8, r.bottom),
+                     raised ? kPrimary : Mix(kSecondary, kPrimary, 0.3f));
+            } else {
+                const Project& project = projects_[side.project];
+                size_t listed = 0;
+                for (const SideRow& other : rows_) {
+                    listed += other.project == side.project && other.session < project.sessions.size() ? 1 : 0;
+                }
+                const float indent = side.section == Section::Projects ? kProjectIndent : 0.f;
+                Text(L"Ещё " + std::to_wstring(project.sessions.size() - std::min(listed, project.sessions.size())),
+                     ui_.get(), D2D1::RectF(r.left + indent + 24, r.top, r.right - 8, r.bottom),
+                     raised ? kPrimary : kSecondary);
+            }
+            continue;
+        }
+        const Project& project = projects_[side.project];
         // Who answers in a chat: a dot of the agent's colour before its title, as above a reply in the feed; a chat
         // gone on with the other one has both, the one answering now in front, ringed in the row's colour.
         const auto agent = [&](const D2D1_RECT_F& chat, bool grok, std::optional<bool> before, uint32_t ground) {
@@ -10230,106 +11239,41 @@ void ChatWindow::PaintSidebar(const Geometry& g) {
             target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(chat.left + kFrontX, y), 6.f, 6.f), brush_.get());
             AgentIcon({chat.left + kFrontX, y}, 4.6f, grok);
         };
-        if (rows_[row].session == kHead) {
-            // A project's head: a fold mark and its name. The open chat's project is lit like that chat, with the
-            // same accent bar, so it stays obvious when the folder is closed. "+" for a new chat only while the
-            // folder is open. The keyboard's row lights up too, and so does one being dragged. The archive is the
-            // same row, quieter, with no "+": it is not a project.
-            const bool archive = IsArchive(project.folder);
-            const bool currentProject = !archive && project.folder == workspace_;
-            if (hovered || held || dropOn || currentProject || (searchFocus_ && row == selected_)) {
+        if (side.session == kHead) {
+            // A project's head: a fold mark, its folder and name. The open chat's project has the brighter name, so it
+            // stays obvious when the folder is closed. "+" for a new chat only under the pointer, in the count's place.
+            if (hovered || held || dropOn || (searchFocus_ && row == selected_)) {
                 Fill(lit(r), 8.f, kRaised);
             }
-            if (currentProject) {  // the same bar as the open chat, so its project is obvious even folded
-                Fill(D2D1::RectF(r.left + 2.f, r.top + 9.f, r.left + 5.f, r.bottom - 9.f), 1.5f, kAccent);
+            if (dropOn) {  // the chat held over it moves here
+                const D2D1_RECT_F edge = D2D1::RectF(r.left + 0.5f, r.top + 2.5f, r.right - 0.5f, r.bottom - 2.5f);
+                brush_->SetColor(Color(kAccent));
+                target_->DrawRoundedRectangle(D2D1::RoundedRect(edge, 8.f, 8.f), brush_.get(), 1.f);
             }
-            const D2D1_POINT_2F c{r.left + 14.f, (r.top + r.bottom) / 2};
-            const bool unfolded = archive ? (!searchText_.empty() || archiveOpen_) : (!searchText_.empty() || !ProjectFolded(project.folder));
-            if (unfolded) {
-                Line({c.x - 4.f, c.y - 2.f}, {c.x, c.y + 2.f}, kSecondary, 1.4f);
-                Line({c.x, c.y + 2.f}, {c.x + 4.f, c.y - 2.f}, kSecondary, 1.4f);
-            } else {
-                Line({c.x - 2.f, c.y - 4.f}, {c.x + 2.f, c.y}, kSecondary, 1.4f);
-                Line({c.x + 2.f, c.y}, {c.x - 2.f, c.y + 4.f}, kSecondary, 1.4f);
+            const bool unfolded = searching || !ProjectFolded(project.folder);
+            const uint32_t nameColor = hovered || project.folder == workspace_ ? kPrimary : kSecondary;
+            const float y = (r.top + r.bottom) / 2;
+            Chevron({r.left + 14.f, y}, unfolded, kSecondary);
+            ProjectIcon({r.left + 32.f, y}, false, nameColor, 1.05f, unfolded);
+            float titleRight = r.right - 8.f;
+            if (hovered) {
+                const D2D1_RECT_F plus = ProjectNewRect(row, r);
+                PaintPlus(plus, hover_.target == Target::ProjectNew);
+                titleRight = plus.left - 4.f;
+            } else if (!unfolded && !project.sessions.empty()) {
+                const std::wstring count = std::to_wstring(project.sessions.size());
+                const float width = TextWidth(count, uiRight_.get());
+                Text(count, uiRight_.get(), D2D1::RectF(titleRight - width, r.top, titleRight, r.bottom), kSecondary);
+                titleRight -= width + 6.f;
             }
-            const bool showPlus = !archive && unfolded;
-            const D2D1_RECT_F plus = ProjectNewRect(r);
-            const uint32_t nameColor = archive ? kSecondary : (currentProject ? kPrimary : kSecondary);
-            if (archive) {
-                ArchiveIcon({r.left + 32.f, c.y}, kSecondary, 1.05f);
-            } else {
-                ProjectIcon({r.left + 32.f, c.y}, false, nameColor, 1.05f, unfolded);
-            }
-            float titleRight = showPlus ? plus.left - 4.f : r.right - 10.f;
-            size_t count = project.sessions.size();
-            if (archive) {
-                count = 0;
-                const std::wstring query = Lowercase(searchText_);
-                for (const ArchivedChat& chat : archive_) {
-                    if (doomed_ && !doomed_->gone && chat.id == doomed_->archiveId) {
-                        continue;  // its row still says "Вернуть": the copy is not listed yet
-                    }
-                    if (!query.empty() && Lowercase(chat.title).find(query) == std::wstring::npos) {
-                        continue;
-                    }
-                    ++count;
-                }
-            }
-            if (archive || count > 0) {
-                const std::wstring countText = std::to_wstring(count);
-                const float countWidth = std::max(14.f, TextWidth(countText, uiRight_.get()));
-                const float countRight = showPlus ? plus.left - 6.f : r.right - 10.f;
-                const D2D1_RECT_F countRect = D2D1::RectF(countRight - countWidth, r.top, countRight, r.bottom);
-                Text(countText, uiRight_.get(), countRect, kSecondary);
-                titleRight = countRect.left - 4.f;
-            }
-            // Folded, the chats are gone. A chat that answers aside, or waits for a word, keeps its dot here.
-            if (!archive && !unfolded) {
-                bool waiting = false;
-                bool busy = false;
-                for (const SessionInfo& session : project.sessions) {
-                    const Parked* parked = ParkedChat(project.folder, session);
-                    if (parked == nullptr) {
-                        continue;
-                    }
-                    if (std::ranges::any_of(parked->feed, [](const FeedItem& item) {
-                            return item.kind == Kind::Approval && item.verdict == Verdict::Pending;
-                        })) {
-                        waiting = true;
-                    } else if (parked->busy) {
-                        busy = true;
-                    }
-                }
-                if (waiting || busy) {
-                    float alpha = 1.f;
-                    if (busy && !waiting) {
-                        const auto ticks = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                               std::chrono::steady_clock::now().time_since_epoch())
-                                               .count();
-                        alpha = 0.35f + 0.65f * (0.5f + 0.5f * std::sin(static_cast<float>(ticks % 1200) / 1200.f *
-                                                                         2.f * std::numbers::pi_v<float>));
-                    }
-                    const float dotX = titleRight - 10.f;
-                    brush_->SetColor(Color(waiting ? kWaiting : kAccent, alpha));
-                    target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotX, c.y), 3.5f, 3.5f), brush_.get());
-                    titleRight = dotX - 8.f;
-                }
+            if (!unfolded && PaintSignal(project, {titleRight - 5.f, y})) {
+                titleRight -= 14.f;
             }
             Text(project.name, uiBold_.get(), D2D1::RectF(r.left + 46, r.top, titleRight, r.bottom), nameColor);
-            if (showPlus) {
-                const bool on = hovered && hover_.target == Target::ProjectNew;
-                if (on) {
-                    Fill(plus, 6.f, kLine);
-                }
-                const D2D1_POINT_2F p{(plus.left + plus.right) / 2, (plus.top + plus.bottom) / 2};
-                const uint32_t plusColor = on ? kPrimary : kSecondary;
-                Line({p.x - 5.f, p.y}, {p.x + 5.f, p.y}, plusColor, 1.5f);
-                Line({p.x, p.y - 5.f}, {p.x, p.y + 5.f}, plusColor, 1.5f);
-            }
             continue;
         }
         // A project's chats stand in under its head; the general ones are a section of their own.
-        const float indent = project.folder == DefaultWorkspace() ? 0.f : kProjectIndent;  // the general list is flat
+        const float indent = side.section == Section::Projects ? kProjectIndent : 0.f;  // the other lists are flat
         const D2D1_RECT_F chat = D2D1::RectF(r.left + indent, r.top, r.right, r.bottom);
         if (rows_[row].session == kDraft && NewChatOpenIn(project)) {  // the new chat that is open: lit, in its project
             Fill(lit(chat), 8.f, kRaised);
@@ -10343,7 +11287,7 @@ void ChatWindow::PaintSidebar(const Geometry& g) {
             if (raised) {
                 Fill(lit(chat), 8.f, kRaised);
             }
-            agent(chat, GrokSelected(), std::nullopt, raised ? kRaised : kPanel);
+            agent(chat, GrokSelected(), std::nullopt, raised ? kRaised : kCard);
             float titleRight = chat.right - 8.f;
             const D2D1_POINT_2F p{titleRight - 6.f, (chat.top + chat.bottom) / 2};
             Line({p.x - 3.f, p.y + 3.f}, {p.x + 3.5f, p.y - 3.5f}, kAccent, 2.4f);
@@ -10387,7 +11331,7 @@ void ChatWindow::PaintSidebar(const Geometry& g) {
         const Parked* parked = ParkedChat(project.folder, session);
         const bool grok = session.parts.empty() ? session.grok : session.parts.back().grok;
         const bool both = std::ranges::any_of(session.parts, [&](const SessionPart& part) { return part.grok != grok; });
-        agent(chat, grok, both ? std::optional<bool>(!grok) : std::nullopt, raised ? kRaised : kPanel);
+        agent(chat, grok, both ? std::optional<bool>(!grok) : std::nullopt, raised ? kRaised : kCard);
         const bool unseen = parked == nullptr && Unseen(session);  // answered aside, its CLI gone, not opened yet
         float titleRight = chat.right - (parked != nullptr || unseen ? 24.f : 8.f);
         if (hovered) {  // in the age's place: the chat's menu, for those who do not right-click
@@ -10403,7 +11347,7 @@ void ChatWindow::PaintSidebar(const Geometry& g) {
             }
             titleRight = more.left - 4.f;
         } else if (archive) {
-            // One list for both tabs: a project's chat keeps its project's name, a general one keeps its age.
+            // One archive for all: a project's chat keeps its project's name, a general one keeps its age.
             std::wstring mark;
             const auto found = std::ranges::find(archive_, session.id, &ArchivedChat::id);
             if (found != archive_.end() && found->folder != DefaultWorkspace()) {
@@ -10464,9 +11408,7 @@ void ChatWindow::PaintSidebar(const Geometry& g) {
             Line({g.sidebar.left + 18.f, *mark}, {g.sidebar.right - 14.f, *mark}, kAccent, 2.f);
         }
     }
-    if (sliding) {
-        target_->PopAxisAlignedClip();
-    }
+    target_->PopAxisAlignedClip();
     PaintBar(g, Scroller::Sidebar);
 }
 
@@ -10475,12 +11417,13 @@ D2D1_RECT_F ChatWindow::SideRowRect(const Geometry& g, size_t row) const {
         return {};
     }
     const float top = g.listTop + static_cast<float>(row - firstRow_) * kHistoryRow;
-    return D2D1::RectF(g.sidebar.left + 6, top, g.sidebar.right - 6, top + kHistoryRow);
+    return D2D1::RectF(g.sidebar.left + 10, top, g.sidebar.right - 10, top + kHistoryRow);
 }
 
-// Clear of the scrollbar's strip, which takes the row's right end when the list scrolls.
-D2D1_RECT_F ChatWindow::ProjectNewRect(const D2D1_RECT_F& head) {
-    return D2D1::RectF(head.right - 34, head.top + 5, head.right - 10, head.bottom - 5);
+// Clear of the scrollbar's strip, which takes the card's right end when the list scrolls.
+D2D1_RECT_F ChatWindow::ProjectNewRect(size_t row, const D2D1_RECT_F& r) const {
+    const bool title = row < rows_.size() && rows_[row].session == kTitle;
+    return D2D1::RectF(r.right - 30, r.top + (title ? kCardGap + 1.f : 5.f), r.right - 6, r.bottom - (title ? 0.f : 5.f));
 }
 
 // Where the chat's age is (left of its dot while it answers aside): its menu, for those who do not right-click.
@@ -10511,14 +11454,111 @@ std::wstring ChatWindow::ChatAgents(const SessionInfo& session) {
 }
 
 const ChatWindow::Project* ChatWindow::RowProject(size_t row) const {
-    return row < rows_.size() ? &projects_[rows_[row].project] : nullptr;
+    return row < rows_.size() && rows_[row].project < projects_.size() ? &projects_[rows_[row].project] : nullptr;
 }
 
 const SessionInfo* ChatWindow::RowSession(size_t row) const {
-    if (row >= rows_.size() || rows_[row].session >= projects_[rows_[row].project].sessions.size()) {
-        return nullptr;  // a head, or the new chat
+    const Project* project = RowProject(row);
+    return project != nullptr && rows_[row].session < project->sessions.size() ? &project->sessions[rows_[row].session]
+                                                                                 : nullptr;  // a title, a head, a new chat
+}
+
+std::wstring ChatWindow::RowFolder(size_t row) const {
+    const Project* project = RowProject(row);
+    return project != nullptr ? project->folder : std::wstring();
+}
+
+// The general chats fold from their title, a project from its head, the servers from theirs; a search shows all it
+// finds.
+std::wstring ChatWindow::FoldKey(size_t row) const {
+    if (row >= rows_.size() || !searchText_.empty()) {
+        return {};
     }
-    return &projects_[rows_[row].project].sessions[rows_[row].session];
+    const SideRow& side = rows_[row];
+    if (side.session == kHead || (side.session == kTitle && side.section == Section::Chats)) {
+        return RowFolder(row);
+    }
+    return side.session == kTitle && side.section == Section::Servers ? std::wstring(kServersFold) : std::wstring();
+}
+
+std::optional<size_t> ChatWindow::OpenRow() const {
+    for (size_t row = 0; row < rows_.size(); ++row) {
+        const Project* project = RowProject(row);
+        if (project == nullptr) {
+            continue;
+        }
+        const SessionInfo* session = RowSession(row);
+        if ((rows_[row].session == kDraft && NewChatOpenIn(*project)) ||
+            (session != nullptr && IsOpenChat(project->folder, *session))) {
+            return row;
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<size_t> ChatWindow::ProjectsInOrder() const {
+    std::vector<size_t> order;
+    std::optional<size_t> archive;
+    for (size_t p = 0; p < projects_.size(); ++p) {
+        if (projects_[p].folder == DefaultWorkspace()) {
+            order.insert(order.begin(), p);
+        } else if (IsArchive(projects_[p].folder)) {
+            archive = p;
+        } else {
+            order.push_back(p);
+        }
+    }
+    if (archive) {
+        order.push_back(*archive);
+    }
+    return order;
+}
+
+// Past the newest few a chat is still listed while something hangs on it: it is open, it answers or has answered
+// aside, it is being renamed, or it was just deleted and can come back.
+bool ChatWindow::KeptInSight(const Project& project, const SessionInfo& session) const {
+    return IsOpenChat(project.folder, session) || IsDoomed(project.folder, session) ||
+           ParkedChat(project.folder, session) != nullptr || Unseen(session) ||
+           (renaming_ == Rename::Chat && session.id == renameChat_ && project.folder == renameFolder_);
+}
+
+bool ChatWindow::IsServerSecret(const std::string& name) {
+    return name.starts_with("ssh ") && ServerSecretName(name) == name;
+}
+
+Hit ChatWindow::RowHit(const Geometry& g, size_t row, float x, float y) const {
+    const SideRow& side = rows_[row];
+    const D2D1_RECT_F r = SideRowRect(g, row);
+    if (side.session == kTitle) {
+        if (y < r.top + kCardGap) {  // between two cards
+            return {};
+        }
+        if (Inside(ProjectNewRect(row, r), x, y)) {
+            if (side.section == Section::Chats) {
+                return {Target::ProjectNew, row};
+            }
+            if (side.section == Section::Projects) {
+                return {Target::AddProject, row};
+            }
+        }
+        return {Target::SectionRow, row};
+    }
+    if (side.session == kHead) {
+        return Inside(ProjectNewRect(row, r), x, y) ? Hit{Target::ProjectNew, row} : Hit{Target::ProjectRow, row};
+    }
+    if (side.session == kMore) {
+        return {Target::ShowMore, row};
+    }
+    if (side.session == kOffer) {
+        return {Target::AddProject, row};
+    }
+    if (side.section == Section::Servers) {
+        return {Target::ServerRow, row};
+    }
+    if (side.session == kDraft) {  // the chat that is open already, or one left with a draft
+        return NewChatOpenIn(projects_[side.project]) ? Hit{} : Hit{Target::DraftRow, row};
+    }
+    return Inside(ChatMoreRect(row, r), x, y) ? Hit{Target::ChatMore, row} : Hit{Target::HistoryRow, row};
 }
 
 bool ChatWindow::ProjectFolded(const std::wstring& folder) const {
@@ -10604,55 +11644,17 @@ std::string ChatWindow::MemoryPrompt() const {
            (index.empty() ? std::string("(empty)\n") : ShortMemoryIndex(index));
 }
 
-// The tab chosen: the list is the other side's from the top; what was typed in the search stays (it looks through both).
-std::wstring ChatWindow::NewChatFolder() const {
-    return projectsTab_ && workspace_ != DefaultWorkspace() ? workspace_ : DefaultWorkspace();
-}
-
-void ChatWindow::SetSideTab(bool projects) {
-    if (projectsTab_ == projects) {
-        return;
-    }
-    projectsTab_ = projects;
-    FilterSessions();
-    firstRow_ = 0;
-    hover_ = HitTest(mouse_.x, mouse_.y);
-    Refresh();
-}
-
-bool ChatWindow::ParkedIn(bool projects) const {
-    for (const Project& project : projects_) {
-        if ((project.folder != DefaultWorkspace()) != projects) {
-            continue;
-        }
-        if (std::ranges::any_of(project.sessions, [&](const SessionInfo& session) {
-                return ParkedChat(project.folder, session) != nullptr;
-            })) {
-            return true;
-        }
-    }
-    return false;
-}
-
+// A folder (or the servers) folded or unfolded. Folded, it forgets that all its chats were asked for.
 void ChatWindow::ToggleProject(size_t row) {
-    const Project* project = RowProject(row);
-    if (project == nullptr || !searchText_.empty()) {  // the search shows every project it finds unfolded
+    const std::wstring key = FoldKey(row);
+    if (key.empty()) {  // the search shows everything it finds unfolded
         return;
     }
-    if (IsArchive(project->folder)) {
-        archiveOpen_ = !archiveOpen_;
-        const size_t first = firstRow_;
-        FilterSessions();
-        firstRow_ = first;
-        hover_ = HitTest(mouse_.x, mouse_.y);
-        Refresh();
-        return;
-    }
-    const std::wstring folder = project->folder;
-    if (ProjectFolded(folder)) {
-        std::erase(settings_.closedProjects, folder);
+    if (ProjectFolded(key)) {
+        std::erase(settings_.closedProjects, key);
     } else {
-        settings_.closedProjects.push_back(folder);
+        settings_.closedProjects.push_back(key);
+        showAll_.erase(key);
     }
     SaveSettings(settings_);
     const size_t first = firstRow_;
@@ -10662,7 +11664,29 @@ void ChatWindow::ToggleProject(size_t row) {
     Refresh();
 }
 
-// A project's menu in the sidebar: a new chat in it, fold it, its folder, or take it off the list.
+// "Ещё N": the folder's every chat, until it is folded.
+void ChatWindow::ShowMore(size_t row) {
+    if (row >= rows_.size() || rows_[row].session != kMore) {
+        return;
+    }
+    showAll_.insert(RowFolder(row));
+    RebuildRows();
+    hover_ = HitTest(mouse_.x, mouse_.y);
+    Refresh();
+}
+
+// Where a project comes from (a folder, a repository), under the "+" of their title or the row that offers the first.
+void ChatWindow::ShowAddProject(size_t row) {
+    const D2D1_RECT_F r = SideRowRect(Layout(), row);
+    const bool title = row < rows_.size() && rows_[row].session == kTitle;
+    const D2D1_RECT_F button = title ? ProjectNewRect(row, r) : r;
+    POINT screen{ToPx(button.left), ToPx(button.bottom + 4.f)};
+    ClientToScreen(hwnd_, &screen);
+    ShowFolderMenu(screen);
+}
+
+// A project's menu in the sidebar (the general chats have it on their title): a new chat in it, fold it, its folder,
+// or take it off the list.
 void ChatWindow::ShowProjectMenu(size_t row, POINT screen) {
     const Project* project = RowProject(row);
     if (project == nullptr || IsArchive(project->folder)) {
@@ -10672,13 +11696,9 @@ void ChatWindow::ShowProjectMenu(size_t row, POINT screen) {
     const bool general = folder == DefaultWorkspace();
     constexpr UINT kNew = 1, kFold = 2, kOpen = 3, kRemove = 4, kUp = 5, kDown = 6, kReview = 7, kSweep = 8;
     wil::unique_hmenu menu(CreatePopupMenu());
-    if (!general) {  // the general one's is the top "new chat"
-        AppendMenuW(menu.get(), MF_STRING, kNew, L"Новый чат в проекте");
-    }
-    if (!general) {  // the general chats are a flat list under their tab
-        AppendMenuW(menu.get(), MF_STRING | (searchText_.empty() ? 0 : MF_GRAYED), kFold,
-                    ProjectFolded(folder) ? L"Развернуть" : L"Свернуть");
-    }
+    AppendMenuW(menu.get(), MF_STRING, kNew, general ? L"Новый чат" : L"Новый чат в проекте");
+    AppendMenuW(menu.get(), MF_STRING | (searchText_.empty() ? 0 : MF_GRAYED), kFold,
+                ProjectFolded(folder) ? L"Развернуть" : L"Свернуть");
     AppendMenuW(menu.get(), MF_STRING, kOpen, L"Открыть папку");
     if (!general && settings_.projectOrder == ProjectOrder::Added) {  // the other orders arrange themselves
         const auto it = std::ranges::find(settings_.projects, folder);
@@ -10688,10 +11708,10 @@ void ChatWindow::ShowProjectMenu(size_t row, POINT screen) {
         AppendMenuW(menu.get(), MF_STRING | (first ? MF_GRAYED : 0), kUp, L"Выше");
         AppendMenuW(menu.get(), MF_STRING | (last ? MF_GRAYED : 0), kDown, L"Ниже");
     }
+    AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu.get(), MF_STRING, kReview, L"Разобрать хвост");
+    AppendMenuW(menu.get(), MF_STRING, kSweep, L"Убрать разобранные");
     if (!general) {
-        AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu.get(), MF_STRING, kReview, L"Разобрать хвост");
-        AppendMenuW(menu.get(), MF_STRING, kSweep, L"Убрать разобранные");
         AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu.get(), MF_STRING, kRemove, L"Убрать из списка");
     }
@@ -10743,7 +11763,7 @@ void ChatWindow::RemoveProject(const std::wstring& folder) {
     Refresh();
 }
 
-// A chat's row, shown: the search that hides it is cleared and its project unfolded.
+// A chat's row, shown: the search that hides it is cleared, its project unfolded, "Ещё N" opened.
 std::optional<size_t> ChatWindow::RevealChat(const std::wstring& folder, const std::string& id) {
     const auto find = [&]() -> std::optional<size_t> {
         for (size_t row = 0; row < rows_.size(); ++row) {
@@ -10761,6 +11781,11 @@ std::optional<size_t> ChatWindow::RevealChat(const std::wstring& folder, const s
     searchText_.clear();
     std::erase(settings_.closedProjects, folder);
     SaveSettings(settings_);
+    FilterSessions();
+    if (const auto row = find()) {
+        return row;
+    }
+    showAll_.insert(folder);
     FilterSessions();
     return find();
 }
@@ -10780,7 +11805,7 @@ std::optional<ScrollBar> ChatWindow::Bar(const Geometry& g, Scroller s) const {
         view = bottom - top;
         break;
     case Scroller::Sidebar: {
-        if (secretsOpen_ || g.sidebar.right <= g.sidebar.left) {
+        if (g.sidebar.right <= g.sidebar.left) {
             return std::nullopt;
         }
         const size_t rows = SidebarRows(g);
@@ -10792,20 +11817,17 @@ std::optional<ScrollBar> ChatWindow::Bar(const Geometry& g, Scroller s) const {
         view = static_cast<float>(rows);
         break;
     }
-    case Scroller::Secrets: {
-        if (!secretsOpen_ || g.panel.right <= g.panel.left) {
+    case Scroller::Side:
+        right = g.side.right - 3.f;
+        top = g.sideList.top;
+        bottom = g.sideList.bottom;
+        view = bottom - top;
+        max = std::max(0.f, g.sideTotal - view);
+        if (g.side.right <= g.side.left || max <= 0.5f) {
             return std::nullopt;
         }
-        const size_t fit = SecretRowsFit(g);
-        const size_t total = SecretLines().size();
-        right = g.panel.right - 3.f;
-        top = g.secretsTop;
-        bottom = g.secretsTop + static_cast<float>(fit) * kSecretRow;
-        pos = static_cast<float>(ClampFirst(secretsFirst_, total, fit));
-        max = total > fit ? static_cast<float>(total - fit) : 0.f;
-        view = static_cast<float>(fit);
+        pos = ClampTo(sideScroll_, 0.f, max);
         break;
-    }
     case Scroller::Terminal: {
         const VtScreen* screen = Screen();
         if (g.term.right <= g.term.left || screen == nullptr) {
@@ -10877,8 +11899,10 @@ Scroller ChatWindow::ScrollerAt(const Geometry& g, float x, float y) const {
     Scroller s = Scroller::None;
     if (Inside(g.term, x, y)) {
         s = JournalShown() ? Scroller::Journal : Scroller::Terminal;
+    } else if (Inside(g.side, x, y)) {
+        s = Scroller::Side;
     } else if (Inside(g.sidebar, x, y)) {
-        s = secretsOpen_ ? Scroller::Secrets : Scroller::Sidebar;
+        s = Scroller::Sidebar;
     } else if (Inside(g.feed, x, y)) {
         s = Scroller::Feed;
     } else if (Inside(g.box, x, y)) {
@@ -10896,8 +11920,9 @@ void ChatWindow::ScrollTo(Scroller s, float pos) {
     case Scroller::Sidebar:
         firstRow_ = ClampFirst(whole(pos), rows_.size(), SidebarRows(Layout()));
         break;
-    case Scroller::Secrets:
-        secretsFirst_ = ClampFirst(whole(pos), SecretLines().size(), SecretRowsFit(Layout()));
+    case Scroller::Side:
+        sideScroll_ = std::max(0.f, pos);
+        PlaceSecretFields();  // the form goes with the list, and its fields with the form
         break;
     case Scroller::Terminal:
         if (Screen() != nullptr) {
@@ -10933,9 +11958,8 @@ void ChatWindow::ScrollDips(Scroller s, float dips) {
         return;
     }
     const float unit = s == Scroller::Sidebar ? kHistoryRow
-                       : s == Scroller::Secrets ? kSecretRow
-                       : s == Scroller::Input   ? std::max(1.f, ToDip(inputLinePx_))
-                       : s == Scroller::Journal ? 1.f
+                       : s == Scroller::Input                                ? std::max(1.f, ToDip(inputLinePx_))
+                       : s == Scroller::Journal || s == Scroller::Side ? 1.f
                                                 : cellH_;
     panRemainder_ += dips / unit;
     const float whole = std::trunc(panRemainder_);
@@ -11055,9 +12079,7 @@ void ChatWindow::SetSidebarOpen(bool open) {
         return;
     }
     if (!open) {
-        if (secretsOpen_) {
-            SetSecretsOpen(false);
-        }
+        SetSide(SideView::None);
         searchFocus_ = false;
         SetFocus(input_);
     }
@@ -11087,9 +12109,7 @@ void ChatWindow::ShowSidebarBesideTerminal(bool show) {
         sidebarOpen_ = true;
         RefreshSessions();
     } else {
-        if (secretsOpen_) {
-            SetSecretsOpen(false);
-        }
+        SetSide(SideView::None);
         searchFocus_ = false;
     }
     hover_ = {};
@@ -11103,9 +12123,7 @@ void ChatWindow::FocusSearch() {
     ClosePopup();
     ShowSidebarBesideTerminal(true);
     SetSidebarOpen(true);
-    if (secretsOpen_) {
-        SetSecretsOpen(false);
-    }
+    GiveListRoom();
     searchFocus_ = true;
     SetFocus(hwnd_);
     Refresh();
@@ -11129,14 +12147,17 @@ bool ChatWindow::ListHeld() const {
 }
 
 std::wstring ChatWindow::RowKey(size_t row) const {
-    const Project& project = projects_[rows_[row].project];
-    std::wstring key = project.folder + L'|';
-    if (rows_[row].session == kHead || rows_[row].session == kDraft) {
-        return key + (rows_[row].session == kHead ? L"" : L"*");
+    const SideRow& side = rows_[row];
+    if (side.section == Section::Servers && side.session < servers_.size()) {
+        return L"ssh|" + servers_[side.session].address;
+    }
+    const SessionInfo* chat = RowSession(row);
+    if (chat == nullptr) {  // a title, a head, a new chat, "Ещё N"
+        return RowFolder(row) + L'|' + std::to_wstring(static_cast<int>(side.section)) + L'|' +
+               std::to_wstring(SIZE_MAX - side.session);
     }
     // A chat by its first part alone, which stays as it goes on: one moved to another project slides there.
-    const SessionInfo& session = project.sessions[rows_[row].session];
-    return L'#' + ToWide(session.linked.empty() ? session.id : session.linked.front());
+    return L'#' + ToWide(chat->linked.empty() ? chat->id : chat->linked.front());
 }
 
 float ChatWindow::RowSlide(size_t row) const {
@@ -11228,8 +12249,8 @@ void ChatWindow::RefreshSessions() {
             projects_.push_back(std::move(*found));
         }
     }
-    // The archive is not a project and is not ordered with them: one head at the bottom, newest first.
-    // The same chats on «Чаты» and on «Проекты»: the general ones and every project's.
+    // The archive is not a project and is not ordered with them: the general chats' and every project's in one,
+    // newest first. Its column lists it, and here a search finds it.
     archive_.clear();
     for (ArchivedChat chat : ListArchivedChats()) {
         if (doomed_ && !doomed_->gone && chat.id == doomed_->archiveId) {
@@ -11291,11 +12312,23 @@ void ChatWindow::OnSearchKey(WPARAM key) {
             searchFocus_ = false;
             OpenSession(selected_);
             SetFocus(input_);
-        } else if (const Project* project = RowProject(selected_);
-                   project != nullptr && project->folder != DefaultWorkspace()) {
-            if (searchText_.empty()) {
+        } else if (selected_ < rows_.size()) {
+            const SideRow side = rows_[selected_];
+            if (side.section == Section::Servers && side.session < servers_.size()) {
+                searchFocus_ = false;
+                const Server server = servers_[side.session];
+                if (server.gone) {
+                    BringSecretBack();
+                } else {
+                    OpenServerTab(server.name.substr(4));
+                }
+            } else if (side.session == kMore) {
+                ShowMore(selected_);
+            } else if (side.session == kOffer) {
+                ShowAddProject(selected_);
+            } else if (!FoldKey(selected_).empty()) {
                 ToggleProject(selected_);  // fold or open; the search stays, so the next key still moves
-            } else if (!IsArchive(project->folder)) {
+            } else if (const Project* project = RowProject(selected_); project != nullptr && side.session == kHead) {
                 const std::wstring folder = project->folder;
                 std::optional<SessionInfo> pick;
                 for (size_t row = selected_ + 1; row < rows_.size() && rows_[row].project == rows_[selected_].project;
@@ -11909,25 +12942,7 @@ void ChatWindow::ShowChatMenu(size_t row, POINT screen) {
         return;
     }
     if (IsArchive(folder)) {
-        wil::unique_hmenu menu(CreatePopupMenu());
-        constexpr UINT kBack = 1, kErase = 2, kForce = 3;
-        AppendMenuW(menu.get(), MF_STRING, kBack, L"Вернуть в чаты");
-        AppendMenuW(menu.get(), MF_STRING, kErase, L"Стереть");
-        AppendMenuW(menu.get(), MF_STRING, kForce, L"Всё равно стереть");
-        switch (Menu(menu.get(), screen)) {
-        case kBack:
-            RestoreFromArchive(session.id);
-            break;
-        case kErase:
-            PurgeFromArchive(session.id, false);
-            break;
-        case kForce:
-            PurgeFromArchive(session.id, true);
-            break;
-        default:
-            return;
-        }
-        SetFocus(input_);
+        ShowArchiveMenu(session.id, screen);
         return;
     }
     wil::unique_hmenu menu(CreatePopupMenu());
@@ -12114,6 +13129,9 @@ void ChatWindow::MoveChat(std::wstring from, SessionInfo session, std::wstring t
         OpenChat(moved ? to : from, session);
     }
     RefreshSessions();  // its row slides from where it was to the project it went to
+    if (moved) {
+        ShowDropped(to, ChatOrderId(session));
+    }
     for (size_t row = 0; moved && row < rows_.size(); ++row) {
         const SessionInfo* chat = RowSession(row);
         if (chat == nullptr || projects_[rows_[row].project].folder != to || !SameChat(*chat, session.id)) {
@@ -12609,10 +13627,12 @@ void ChatWindow::OnPreviewMessage(const std::wstring& message) {
 }
 
 std::optional<std::string> ChatWindow::GroqKey() const {
-    if (std::optional<std::string> named = secrets_.Get("GROC"); named && !named->empty()) {
-        return named;
+    for (const char* name : {"GROC", "Groq", "GROQ_API_KEY"}) {
+        if (std::optional<std::string> key = secrets_.Get(name); key && !key->empty()) {
+            return key;
+        }
     }
-    return secrets_.Get("Groq");
+    return std::nullopt;
 }
 
 void ChatWindow::ToggleVoice() {
@@ -12621,7 +13641,7 @@ void ChatWindow::ToggleVoice() {
     }
     if (!recorder_.Recording()) {
         if (GroqKey().value_or("").empty()) {
-            Flash(L"Нужен секрет Groq или GROC: речь распознаёт Whisper на Groq", 5000);
+            Flash(L"Нужен ключ Groq в секретах: речь распознаёт Whisper на Groq", 5000);
             return;
         }
         std::string error;
@@ -13452,14 +14472,20 @@ std::wstring ChatWindow::TooltipText() {
         return L"Секреты";
     case Target::Journal:
         return journalUnseen_ > 0 ? std::format(L"Журнал сбоев: новых {}", journalUnseen_) : std::wstring(L"Журнал сбоев");
-    case Target::SecretsClose:
-        return L"Назад к чатам";
+    case Target::SideClose:
+        return L"Закрыть";
     case Target::SecretEye:
         return showValue_ ? L"Скрыть значение" : L"Показать значение";
+    case Target::SecretCopy:
+        return L"Скопировать имя";
     case Target::SecretDelete:
         return L"Удалить секрет";
     case Target::SecretOpen:
         return L"Открыть терминал с ssh на этот сервер";
+    case Target::ArchiveBack:
+        return L"Вернуть в чаты";
+    case Target::ArchiveErase:
+        return L"Стереть насовсем";
     case Target::EffortReset:
         return L"Вернуть как было";
     case Target::UltracodeToggle:
@@ -13500,19 +14526,29 @@ std::wstring ChatWindow::TooltipText() {
         return {};
     case Target::SearchClear:
         return L"Сбросить поиск (Esc)";
-    case Target::SideTab:
-        return hover_.row == 1 ? std::wstring(L"Проекты: папки и репозитории, у каждого свои чаты. Правый клик — порядок: ") +
-                                     ProjectOrderWord()
-                               : std::wstring(L"Общие чаты: не из проекта");
+    case Target::SectionRow:
+        return hover_.row < rows_.size() && rows_[hover_.row].section == Section::Projects
+                   ? std::wstring(L"Папки и репозитории, у каждого свои чаты. Правый клик — порядок: ") + ProjectOrderWord()
+                   : std::wstring();
     case Target::ProjectRow:
-        return RowProject(hover_.row) != nullptr ? RowProject(hover_.row)->folder : std::wstring();
+        return RowFolder(hover_.row);
     case Target::ProjectNew:
-        return RowProject(hover_.row) != nullptr ? L"Новый чат в проекте «" + RowProject(hover_.row)->name + L"»"
-                                                 : std::wstring();
+        if (const Project* project = RowProject(hover_.row)) {
+            if (project->folder == DefaultWorkspace()) {
+                return L"Новый чат без проекта (Ctrl+N)";
+            }
+            return L"Новый чат в «" + project->name + (project->folder == workspace_ ? L"» (Ctrl+Shift+N)" : L"»");
+        }
+        return {};
     case Target::AddProject:
         return L"Добавить проект: папку на этом компьютере или репозиторий GitHub";
-    case Target::NewChat:
-        return L"Новый чат (Ctrl+N)";
+    case Target::ServerRow:
+        return hover_.row < rows_.size() && rows_[hover_.row].session < servers_.size() &&
+                       !servers_[rows_[hover_.row].session].gone
+                   ? L"Открыть терминал: ssh " + servers_[rows_[hover_.row].session].address
+                   : std::wstring();
+    case Target::Archive:
+        return L"Архив: удалённые чаты";
     case Target::None: {  // a link: where it goes
         std::wstring url = LinkAt(Layout(), mouse_.x, mouse_.y);
         if (url.size() > 140) {
@@ -13739,10 +14775,24 @@ D2D1_RECT_F ChatWindow::TipAnchor(const Geometry& g) const {
         return g.secrets;
     case Target::Journal:
         return g.journal;
-    case Target::SecretsClose:
-        return g.panelClose;
+    case Target::SideClose:
+        return g.sideClose;
     case Target::SecretEye:
-        return g.secretEye;
+        return g.form.eye;
+    case Target::SecretDelete:
+    case Target::SecretCopy:
+    case Target::SecretOpen:
+    case Target::ArchiveErase:
+    case Target::ArchiveBack:
+        for (const SideItem& item : g.sideItems) {
+            if (item.what == SideItem::What::Row && item.index == row) {
+                const Target mini = hover_.target;
+                return SideMini(item.rect, mini == Target::SecretOpen                                     ? 2
+                                           : mini == Target::SecretCopy || mini == Target::ArchiveBack ? 1
+                                                                                                         : 0);
+            }
+        }
+        break;
     case Target::AttachmentChip:
     case Target::RemoveAttachment:
         if (row < attachments_.size()) {
@@ -13777,12 +14827,7 @@ D2D1_RECT_F ChatWindow::TipAnchor(const Geometry& g) const {
         break;
     case Target::ProjectNew:
         if (const D2D1_RECT_F r = SideRowRect(g, row); r.right > r.left) {
-            return ProjectNewRect(r);
-        }
-        break;
-    case Target::SideTab:
-        if (row < g.sideTabs.size()) {
-            return g.sideTabs[row];
+            return ProjectNewRect(row, r);
         }
         break;
     case Target::ChatMore:
@@ -13794,10 +14839,19 @@ D2D1_RECT_F ChatWindow::TipAnchor(const Geometry& g) const {
         return SearchClearRect(g);
     case Target::ReminderDrop:
         return ReminderDropRect(ReminderRect(g, row));
+    case Target::SectionRow:
+    case Target::ShowMore:
+    case Target::ServerRow:
     case Target::AddProject:
-        return g.addProject;
-    case Target::NewChat:
-        return g.newItem;
+        if (const D2D1_RECT_F r = SideRowRect(g, row); r.right > r.left) {
+            const bool title = row < rows_.size() && rows_[row].session == kTitle;
+            return title && hover_.target == Target::AddProject
+                       ? ProjectNewRect(row, r)
+                       : D2D1::RectF(r.left, r.top + (title ? kCardGap : 0.f), r.right, r.bottom);
+        }
+        break;
+    case Target::Archive:
+        return g.archive;
     default:
         break;
     }
@@ -13824,9 +14878,7 @@ void ChatWindow::BeginRename(Rename what, size_t index) {
         renameChat_ = session->id;
         renameFolder_ = projects_[rows_[index].project].folder;
         renameText_ = session->title;
-        if (secretsOpen_) {
-            SetSecretsOpen(false);
-        }
+        GiveListRoom();
         SetSidebarOpen(true);
         const size_t rows = std::max<size_t>(1, SidebarRows(Layout()));  // the row in view
         if (index < firstRow_) {
@@ -13956,7 +15008,7 @@ void ChatWindow::ShowTermAddMenu(POINT screen) {
     AppendMenuW(menu.get(), MF_STRING, kAdd, L"Добавить сервер…");
     const int choice = Menu(menu.get(), screen);
     if (choice == kAdd) {
-        Flash(L"Секреты → имя «ssh user@host» (или с :порт), пароль в значении; для входа по ключу — любое значение", 7000);
+        OpenSecretForm(true);
         return;
     }
     if (choice == 0) {
@@ -14063,39 +15115,60 @@ void ChatWindow::ClearTerminalTab(size_t index) {
     Refresh();
 }
 
-void ChatWindow::ShowSecretMenu(size_t index, POINT screen) {
-    const std::vector<SecretLine> lines = SecretLines();
-    if (index >= lines.size() || lines[index].header) {
-        return;
-    }
-    std::vector<std::string> names(lines.size());
-    names[index] = lines[index].name;
+void ChatWindow::ShowSecretMenu(std::string name, POINT screen) {
     constexpr UINT kEdit = 1, kCopyName = 2, kDelete = 3, kOpen = 4;
     wil::unique_hmenu menu(CreatePopupMenu());
-    if (names[index].starts_with("ssh ") && ServerSecretName(names[index]) == names[index]) {
+    if (IsServerSecret(name)) {
         AppendMenuW(menu.get(), MF_STRING, kOpen, L"Открыть терминал");
     }
     AppendMenuW(menu.get(), MF_STRING, kEdit, L"Изменить");
-    AppendMenuW(menu.get(), MF_STRING, kCopyName, L"Копировать имя");
+    AppendMenuW(menu.get(), MF_STRING, kCopyName, L"Скопировать имя");
     AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu.get(), MF_STRING, kDelete, L"Удалить");
     switch (Menu(menu.get(), screen)) {
     case kOpen:
-        OpenServerTab(names[index].substr(4));
+        OpenServerTab(name.substr(4));
         break;
     case kEdit:
-        EditSecret(names[index]);
+        EditSecret(name);
         break;
     case kCopyName:
-        if (SetClipboardText(hwnd_, ToWide(names[index]))) {
-            Flash(L"Имя скопировано");
-        }
+        CopySecretName(name);
         break;
     case kDelete:
-        DeleteSecret(names[index]);
+        DeleteSecret(name);
         break;
     default:
         break;
+    }
+}
+
+// An archived chat's menu. A chat whose write-up is missing is erased only after a second, plainer yes.
+void ChatWindow::ShowArchiveMenu(std::string id, POINT screen, bool eraseOnly) {
+    constexpr UINT kBack = 1, kErase = 2, kForce = 3;
+    wil::unique_hmenu menu(CreatePopupMenu());
+    if (!eraseOnly) {
+        AppendMenuW(menu.get(), MF_STRING, kBack, L"Вернуть в чаты");
+    }
+    AppendMenuW(menu.get(), MF_STRING, kErase, L"Стереть насовсем");
+    switch (Menu(menu.get(), screen)) {
+    case kBack:
+        RestoreFromArchive(id);
+        break;
+    case kErase:
+        if (!PurgeFromArchive(id, false)) {
+            wil::unique_hmenu sure(CreatePopupMenu());
+            AppendMenuW(sure.get(), MF_STRING, kForce, L"Всё равно стереть");
+            if (Menu(sure.get(), screen) == kForce) {
+                PurgeFromArchive(id, true);
+            }
+        }
+        break;
+    default:
+        return;
+    }
+    if (side_ == SideView::None) {
+        SetFocus(input_);
     }
 }
 
@@ -14172,6 +15245,7 @@ void ChatWindow::OpenPopup(Popup popup) {
     }
     SetFocus(hwnd_);  // the panel's keys: digits, arrows
     PlacePreview();   // a picture over the window covers the page too
+    PlaceSecretFields();
     Refresh();
 }
 
@@ -14187,6 +15261,7 @@ void ChatWindow::ClosePopup() {
         viewer_ = {};
         ShowWindow(input_, SW_SHOW);
         PlacePreview();
+        PlaceSecretFields();
     }
     if (was == Popup::Effort && (pendingEffort_ != settings_.effort || pendingUltracode_ != settings_.ultracode)) {
         Settings next = settings_;
@@ -14198,74 +15273,106 @@ void ChatWindow::ClosePopup() {
     Refresh();
 }
 
-// The rows: each project's head, and under it its chats unless it is folded. A search shows the projects whose
-// name has it (all their chats) and the chats whose title has it, under their heads.
+// The rows, a section after another: the general chats, the projects (each one's head and its chats, unless it is
+// folded), the servers. A folder lists its newest few, and "Ещё N" for the rest. A search goes through everything, the
+// archive too: the projects whose name has it (all their chats), the chats, the servers and the archived chats whose
+// title has it, each under its own title.
 void ChatWindow::FilterSessions(bool pickFirst) {
     const std::wstring query = Lowercase(searchText_);
+    const bool searching = !query.empty();
+    const auto hit = [&](const std::wstring& text) {
+        return !searching || Lowercase(text).find(query) != std::wstring::npos;
+    };
     rows_.clear();
-    // The general chats first, with the top "new chat" they belong to; then the projects.
-    std::vector<size_t> order;
-    for (size_t p = 0; p < projects_.size(); ++p) {
-        if (projects_[p].folder == DefaultWorkspace()) {
-            order.insert(order.begin(), p);
-        } else {
-            order.push_back(p);
+    servers_.clear();
+    for (const SecretLine& line : SecretLines()) {
+        if (!line.header && IsServerSecret(line.name)) {
+            servers_.push_back({line.name, ToWide(line.title), ToWide(line.name.substr(4)), line.gone});
         }
     }
-    const bool searching = !query.empty();
-    for (const size_t p : order) {
+    const auto list = [&](size_t p, Section section, bool whole) {
         const Project& project = projects_[p];
-        if (IsArchive(project.folder)) {
-            const bool nameHit = !query.empty() && Lowercase(project.name).find(query) != std::wstring::npos;
-            std::vector<size_t> shown;
-            for (size_t i = 0; i < project.sessions.size() && i < archive_.size(); ++i) {
-                if (!query.empty() && Lowercase(project.sessions[i].title).find(query) == std::wstring::npos) {
-                    continue;
-                }
-                shown.push_back(i);
-            }
-            if (!query.empty() && !nameHit && shown.empty()) {
-                continue;
-            }
-            rows_.push_back({p, kHead});
-            if (query.empty() && !archiveOpen_) {
-                continue;
-            }
-            for (const size_t i : shown) {
-                rows_.push_back({p, i});
-            }
-            continue;
+        // The open chat, new: first of its folder. One left with a draft keeps its row (13.11.2026: it was gone once
+        // another chat opened, and had to be made again).
+        if (!searching && (NewChatOpenIn(project) || NewChatLeftIn(project))) {
+            rows_.push_back({section, p, kDraft});
         }
-        const bool general = project.folder == DefaultWorkspace();
-        if (!searching && general == projectsTab_) {  // the other tab's: the general chats, or the projects
-            continue;
-        }
-        const bool named = !query.empty() && Lowercase(project.name).find(query) != std::wstring::npos;
-        std::vector<size_t> chats;
+        const bool few = !searching && project.sessions.size() > kChatsWhole && !showAll_.contains(project.folder);
+        std::vector<size_t> shown;
+        std::vector<size_t> hidden;
         for (size_t i = 0; i < project.sessions.size(); ++i) {
-            if (query.empty() || named || Lowercase(project.sessions[i].title).find(query) != std::wstring::npos) {
-                chats.push_back(i);
+            if (!whole && !hit(project.sessions[i].title)) {
+                continue;
+            }
+            (few && i >= kChatsShown && !KeptInSight(project, project.sessions[i]) ? hidden : shown).push_back(i);
+        }
+        if (hidden.size() == 1) {  // "Ещё 1" would take the row of the one it hides
+            shown.insert(std::ranges::upper_bound(shown, hidden.front()), hidden.front());
+            hidden.clear();
+        }
+        for (const size_t i : shown) {
+            rows_.push_back({section, p, i});
+        }
+        if (!hidden.empty()) {
+            rows_.push_back({section, p, kMore});
+        }
+        return !shown.empty();
+    };
+    const std::vector<size_t> order = ProjectsInOrder();
+    bool anyProject = false;
+    for (const size_t p : order) {
+        const std::wstring& folder = projects_[p].folder;
+        if (IsArchive(folder)) {
+            continue;
+        }
+        const size_t before = rows_.size();
+        if (folder == DefaultWorkspace()) {
+            rows_.push_back({Section::Chats, p, kTitle});
+            if ((searching || !ProjectFolded(folder)) && !list(p, Section::Chats, false) && searching) {
+                rows_.resize(before);
+            }
+            continue;
+        }
+        if (!anyProject) {
+            rows_.push_back({Section::Projects, SIZE_MAX, kTitle});
+        }
+        rows_.push_back({Section::Projects, p, kHead});
+        const bool named = searching && hit(projects_[p].name);
+        if ((searching || !ProjectFolded(folder)) && !list(p, Section::Projects, named) && searching && !named) {
+            rows_.resize(before);
+            continue;
+        }
+        anyProject = true;
+    }
+    if (!anyProject && !searching) {
+        rows_.push_back({Section::Projects, SIZE_MAX, kTitle});
+        rows_.push_back({Section::Projects, SIZE_MAX, kOffer});
+    }
+    const size_t servers = rows_.size();
+    for (size_t i = 0; i < servers_.size(); ++i) {
+        if (!hit(servers_[i].title) && !hit(servers_[i].address)) {
+            continue;
+        }
+        if (rows_.size() == servers) {
+            rows_.push_back({Section::Servers, SIZE_MAX, kTitle});
+            if (!searching && ProjectFolded(kServersFold)) {
+                break;
             }
         }
-        if (!query.empty() && !named && chats.empty()) {
-            continue;
-        }
-        if (!general) {  // the general chats are a flat list: their "new chat" is the button by the search
-            rows_.push_back({p, kHead});
-        }
-        const bool folded = query.empty() && !general && ProjectFolded(project.folder);
-        // The open chat, new: first under its project while the folder is open. Folded, the head stays lit and
-        // the "Новый чат" row goes with the rest, so a collapse actually closes. One left with a draft keeps its
-        // row, the general list's too (13.11.2026: it was gone once another chat opened, and had to be made again).
-        if (!folded && query.empty() && !IsArchive(project.folder) &&
-            ((!general && NewChatOpenIn(project)) || NewChatLeftIn(project))) {
-            rows_.push_back({p, kDraft});
-        }
-        if (folded) {  // the head only: a collapse closes every chat under it
-            continue;
-        }
-        for (const size_t i : chats) {
-            rows_.push_back({p, i});
+        rows_.push_back({Section::Servers, SIZE_MAX, i});
+    }
+    if (searching && !order.empty() && IsArchive(projects_[order.back()].folder)) {
+        const size_t p = order.back();
+        const size_t archive = rows_.size();
+        for (size_t i = 0; i < projects_[p].sessions.size() && i < archive_.size(); ++i) {
+            if (!hit(projects_[p].sessions[i].title) ||
+                (doomed_ && !doomed_->gone && archive_[i].id == doomed_->archiveId)) {  // its row still says "Вернуть"
+                continue;
+            }
+            if (rows_.size() == archive) {
+                rows_.push_back({Section::Archive, p, kTitle});
+            }
+            rows_.push_back({Section::Archive, p, i});
         }
     }
     if (pickFirst) {
@@ -14321,34 +15428,41 @@ bool ChatWindow::RowSelectable(size_t row) const {
     if (row >= rows_.size() || rows_[row].session == kDraft) {
         return false;  // the new chat is the one already open
     }
-    return true;
+    return rows_[row].session != kTitle || !FoldKey(row).empty();
 }
 
+// Right: what is folded opens, and the keys go on into it. Left: back to the folder's own row, and there it folds.
 void ChatWindow::NudgeSelection(int dir) {
-    if (rows_.empty() || selected_ >= rows_.size()) {
+    if (selected_ >= rows_.size()) {
         return;
     }
-    const size_t project = rows_[selected_].project;
-    const std::wstring folder = projects_[project].folder;
+    const auto same = [&](size_t row) {
+        return rows_[row].section == rows_[selected_].section && rows_[row].project == rows_[selected_].project;
+    };
+    const auto leads = [&](size_t row) { return rows_[row].session == kHead || rows_[row].session == kTitle; };
+    const std::wstring key = FoldKey(selected_);
     if (dir > 0) {
-        if (rows_[selected_].session == kHead && searchText_.empty() && ProjectFolded(folder)) {
+        if (!key.empty() && ProjectFolded(key)) {
             ToggleProject(selected_);
         }
-        if (selected_ + 1 < rows_.size() && rows_[selected_ + 1].project == project && RowSelectable(selected_ + 1)) {
-            ShowSideRow(selected_ + 1);
-        }
-        return;
-    }
-    if (rows_[selected_].session != kHead) {
-        for (size_t i = selected_; i-- > 0;) {
-            if (rows_[i].project == project && rows_[i].session == kHead && RowSelectable(i)) {
-                ShowSideRow(i);
+        for (size_t row = selected_ + 1; row < rows_.size() && same(row); ++row) {
+            if (RowSelectable(row)) {
+                ShowSideRow(row);
                 return;
             }
         }
         return;
     }
-    if (searchText_.empty() && folder != DefaultWorkspace() && !ProjectFolded(folder)) {
+    if (!leads(selected_)) {
+        for (size_t row = selected_; row-- > 0;) {
+            if (same(row) && leads(row) && RowSelectable(row)) {
+                ShowSideRow(row);
+                return;
+            }
+        }
+        return;
+    }
+    if (!key.empty() && !ProjectFolded(key)) {
         ToggleProject(selected_);
     }
 }
@@ -14359,8 +15473,9 @@ void ChatWindow::JumpProject(int delta) {
     }
     const long long start = selected_ < rows_.size() ? static_cast<long long>(selected_) : -1;
     for (long long at = start + delta; at >= 0 && at < static_cast<long long>(rows_.size()); at += delta) {
-        if (rows_[static_cast<size_t>(at)].session == kHead && RowSelectable(static_cast<size_t>(at))) {
-            ShowSideRow(static_cast<size_t>(at));
+        const size_t row = static_cast<size_t>(at);
+        if ((rows_[row].session == kHead || rows_[row].session == kTitle) && RowSelectable(row)) {
+            ShowSideRow(row);
             return;
         }
     }
@@ -14394,16 +15509,10 @@ void ChatWindow::RevealOpened() {
         searchText_.clear();
         searchFocus_ = false;
     }
-    projectsTab_ = workspace_ != DefaultWorkspace();  // the open chat's own tab
     RefreshSessions();
-    for (size_t row = 0; row < rows_.size(); ++row) {
-        const std::wstring& folder = projects_[rows_[row].project].folder;
-        const SessionInfo* session = RowSession(row);
-        if ((rows_[row].session == kDraft && NewChatOpenIn(projects_[rows_[row].project])) ||
-            (session != nullptr && IsOpenChat(folder, *session))) {
-            ShowSideRow(row);
-            return;
-        }
+    if (const std::optional<size_t> row = OpenRow()) {
+        ShowSideRow(*row);
+        return;
     }
     Refresh();
 }
@@ -14412,20 +15521,12 @@ void ChatWindow::RevealOpened() {
 // the folded projects' chats and a deleted one.
 void ChatWindow::StepChat(int delta) {
     const long long count = static_cast<long long>(rows_.size());
-    long long at = delta > 0 ? -1 : count;  // the open chat not in the list: from its end
-    for (size_t row = 0; row < rows_.size(); ++row) {
-        const std::wstring& folder = projects_[rows_[row].project].folder;
-        const SessionInfo* session = RowSession(row);
-        if ((rows_[row].session == kDraft && NewChatOpenIn(projects_[rows_[row].project])) ||
-            (session != nullptr && IsOpenChat(folder, *session))) {
-            at = static_cast<long long>(row);
-            break;
-        }
-    }
+    const std::optional<size_t> open = OpenRow();  // not in the list: from its end
+    const long long at = open ? static_cast<long long>(*open) : (delta > 0 ? -1 : count);
     for (long long row = at + delta; row >= 0 && row < count; row += delta) {
         const SessionInfo* session = RowSession(static_cast<size_t>(row));
-        const std::wstring folder = projects_[rows_[static_cast<size_t>(row)].project].folder;
-        if (session != nullptr && !IsDoomed(folder, *session)) {
+        const std::wstring folder = RowFolder(static_cast<size_t>(row));
+        if (session != nullptr && !IsArchive(folder) && !IsDoomed(folder, *session)) {
             const SessionInfo next = *session;
             OpenChat(folder, next);
             RevealOpened();
@@ -14436,26 +15537,29 @@ void ChatWindow::StepChat(int delta) {
 }
 
 void ChatWindow::StepProject(int delta) {
-    const auto found = std::ranges::find(projects_, workspace_, &Project::folder);
-    if (found == projects_.end()) {
+    std::vector<size_t> order = ProjectsInOrder();  // as the list has them
+    std::erase_if(order, [&](size_t p) { return IsArchive(projects_[p].folder); });
+    const auto found = std::ranges::find(order, workspace_, [&](size_t p) -> const std::wstring& { return projects_[p].folder; });
+    if (found == order.end()) {
         return;
     }
-    const long long next = (found - projects_.begin()) + delta;
+    const long long next = (found - order.begin()) + delta;
     if (next < 0) {
         Flash(L"Выше проектов нет");
         return;
     }
-    if (next >= static_cast<long long>(projects_.size())) {
+    if (next >= static_cast<long long>(order.size())) {
         Flash(L"Ниже проектов нет");
         return;
     }
-    const std::wstring folder = projects_[static_cast<size_t>(next)].folder;
-    if (projects_[static_cast<size_t>(next)].sessions.empty()) {
+    const Project& project = projects_[order[static_cast<size_t>(next)]];
+    const std::wstring folder = project.folder;
+    if (project.sessions.empty()) {
         NewChatIn(folder);
         RevealOpened();
         return;
     }
-    const SessionInfo session = projects_[static_cast<size_t>(next)].sessions.front();
+    const SessionInfo session = project.sessions.front();
     OpenChat(folder, session);
     RevealOpened();
 }
@@ -14482,7 +15586,7 @@ void ChatWindow::SetProjectOrder(ProjectOrder order) {
     Refresh();
 }
 
-void ChatWindow::ShowProjectOrderMenu() {
+void ChatWindow::ShowProjectOrderMenu(POINT screen) {
     constexpr UINT kRecent = 1, kName = 2, kAdded = 3;
     wil::unique_hmenu menu(CreatePopupMenu());
     const auto mark = [&](ProjectOrder order) { return settings_.projectOrder == order ? MF_CHECKED : 0; };
@@ -14490,9 +15594,6 @@ void ChatWindow::ShowProjectOrderMenu() {
     AppendMenuW(menu.get(), MF_STRING | mark(ProjectOrder::Name), kName, L"По имени");
     AppendMenuW(menu.get(), MF_STRING | mark(ProjectOrder::Added), kAdded,
                 L"Как добавлены	перетаскиванием");
-    const Geometry g = Layout();
-    POINT screen{ToPx(g.sideTabs[1].left), ToPx(g.sideTabs[1].bottom + 2.f)};
-    ClientToScreen(hwnd_, &screen);
     switch (Menu(menu.get(), screen)) {
     case kRecent:
         SetProjectOrder(ProjectOrder::Recent);
@@ -14525,22 +15626,15 @@ void ChatWindow::MoveProject(const std::wstring& folder, int delta) {
 }
 
 bool ChatWindow::CanDragRow(size_t row) const {
-    if (!searchText_.empty() || row >= rows_.size() || rows_[row].session == kDraft) {
-        return false;  // a search shows a subset; the new chat is the one already open
-    }
-    const Project& project = projects_[rows_[row].project];
-    if (IsArchive(project.folder)) {
-        return false;
+    const Project* project = RowProject(row);
+    if (!searchText_.empty() || project == nullptr || IsArchive(project->folder)) {
+        return false;  // a search shows a subset
     }
     if (rows_[row].session == kHead) {
         return true;
     }
-    const SessionInfo* session = RowSession(row);
-    if (session == nullptr || IsDoomed(project.folder, *session)) {
-        return false;
-    }
-    // A fold shows no chats. One that somehow is would reorder a list that is not on screen.
-    return project.folder == DefaultWorkspace() || !ProjectFolded(project.folder);
+    const SessionInfo* session = RowSession(row);  // none: a title, "Ещё N"; the new chat is the one already open
+    return session != nullptr && !IsDoomed(project->folder, *session);
 }
 
 void ChatWindow::ArmListGrab(size_t row, float y) {
@@ -14554,7 +15648,7 @@ void ChatWindow::ArmListGrab(size_t row, float y) {
 std::vector<size_t> ChatWindow::ProjectPeers() const {
     std::vector<size_t> peers;
     for (size_t row = 0; row < rows_.size(); ++row) {
-        if (rows_[row].session == kHead && !IsArchive(projects_[rows_[row].project].folder)) {
+        if (rows_[row].session == kHead) {
             peers.push_back(row);
         }
     }
@@ -14606,7 +15700,7 @@ size_t ChatWindow::ProjectSlotFromY(float y, size_t self) const {
             continue;
         }
         size_t end = peer + 1;
-        while (end < rows_.size() && rows_[end].session != kHead) {
+        while (end < rows_.size() && rows_[end].project == rows_[peer].project) {
             ++end;
         }
         const float top = g.listTop + (static_cast<float>(peer) - static_cast<float>(firstRow_)) * kHistoryRow;
@@ -14718,11 +15812,11 @@ void ChatWindow::MoveListGrab(float y) {
     if (rows_[self].session != kHead && y >= g.listTop && y < g.listBottom) {
         const size_t raw = firstRow_ + static_cast<size_t>((y - g.listTop) / kHistoryRow);
         if (raw < rows_.size() && raw != self) {
-            const size_t project = rows_[raw].project;
-            const std::wstring& folder = projects_[project].folder;
-            if (project != rows_[self].project && !IsArchive(folder) && folder != DefaultWorkspace()) {
+            const size_t project = rows_[raw].project;  // the general chats take one too, from a project
+            const std::wstring folder = RowFolder(raw);
+            if (project != rows_[self].project && !folder.empty() && !IsArchive(folder)) {
                 for (size_t i = 0; i < rows_.size(); ++i) {
-                    if (rows_[i].project == project && rows_[i].session == kHead) {
+                    if (rows_[i].project == project && (rows_[i].session == kHead || rows_[i].session == kTitle)) {
                         listGrab_->into = i;
                         listGrab_->slot =
                             ProjectFolded(folder) ? 0 : SlotFromY(y, ChatPeers(project), static_cast<size_t>(-1));
@@ -14774,46 +15868,70 @@ void ChatWindow::ReorderProjects(size_t self, size_t slot) {
     Refresh();
 }
 
+// Where a drop falls among the chats that are listed: the one it lands before, and the one it lands after.
+ChatWindow::DropPlace ChatWindow::PlaceOfDrop(const std::vector<size_t>& peers, size_t slot) const {
+    DropPlace place;
+    if (slot < peers.size()) {
+        place.before = ChatOrderId(*RowSession(peers[slot]));
+    }
+    if (slot > 0 && !peers.empty()) {
+        place.after = ChatOrderId(*RowSession(peers[std::min(slot, peers.size()) - 1]));
+    }
+    return place;
+}
+
+// A folder's order with a chat dropped there: the others stay as they were, those behind "Ещё N" too.
+std::vector<std::string> ChatWindow::DroppedOrder(const std::vector<SessionInfo>& sessions, const std::string& id,
+                                                  const DropPlace& drop) {
+    std::vector<std::string> ids;
+    for (const SessionInfo& session : sessions) {
+        const std::string one = ChatOrderId(session);
+        if (!one.empty() && one != id) {
+            ids.push_back(one);
+        }
+    }
+    auto at = drop.before.empty() ? ids.end() : std::ranges::find(ids, drop.before);
+    if (at == ids.end()) {
+        at = drop.after.empty() ? ids.end() : std::ranges::find(ids, drop.after);
+        at = at == ids.end() ? ids.begin() : at + 1;
+    }
+    ids.insert(at, id);
+    return ids;
+}
+
+// A chat just dropped stays in sight, even where its folder would hide it behind "Ещё N".
+void ChatWindow::ShowDropped(const std::wstring& folder, const std::string& id) {
+    for (size_t row = 0; row < rows_.size(); ++row) {
+        const SessionInfo* session = RowSession(row);
+        if (session != nullptr && ChatOrderId(*session) == id && RowFolder(row) == folder) {
+            return;
+        }
+    }
+    showAll_.insert(folder);
+    RebuildRows();
+}
+
 void ChatWindow::ReorderChats(size_t project, size_t self, size_t slot) {
     std::vector<size_t> peers = ChatPeers(project);
     const auto at = std::ranges::find(peers, self);
-    if (at == peers.end()) {
-        Refresh();
-        return;
-    }
+    const std::string id = at == peers.end() ? std::string() : ChatOrderId(*RowSession(self));
     const size_t from = static_cast<size_t>(at - peers.begin());
     std::erase(peers, self);
-    if (slot > peers.size()) {
-        slot = peers.size();
-    }
-    if (slot == from) {
+    slot = std::min(slot, peers.size());
+    if (id.empty() || slot == from) {
         Refresh();
         return;
     }
-    peers.insert(peers.begin() + static_cast<std::ptrdiff_t>(slot), self);
-    std::vector<std::string> ids;
-    std::vector<std::string> seen;
-    for (const size_t row : peers) {
-        const std::string id = ChatOrderId(*RowSession(row));
-        if (!id.empty()) {
-            ids.push_back(id);
-            seen.push_back(id);
-        }
-    }
-    for (const SessionInfo& session : projects_[project].sessions) {  // a deleted row, kept where the list had it
-        const std::string id = ChatOrderId(session);
-        if (!id.empty() && std::ranges::find(seen, id) == seen.end()) {
-            ids.push_back(id);
-        }
-    }
-    SetChatOrder(projects_[project].folder, std::move(ids));
+    const std::wstring folder = projects_[project].folder;
+    SetChatOrder(folder, DroppedOrder(projects_[project].sessions, id, PlaceOfDrop(peers, slot)));
     SaveSettings(settings_);
     RefreshSessions();
+    ShowDropped(folder, id);
     hover_ = HitTest(mouse_.x, mouse_.y);
     Refresh();
 }
 
-void ChatWindow::MoveChatByDrag(std::wstring from, SessionInfo session, std::wstring to, size_t slot) {
+void ChatWindow::MoveChatByDrag(std::wstring from, SessionInfo session, std::wstring to, DropPlace drop) {
     if (session.grok || std::ranges::any_of(session.parts, &SessionPart::grok)) {
         Flash(L"У Grok перенос между проектами пока нет", 3000);
         Refresh();
@@ -14826,21 +15944,7 @@ void ChatWindow::MoveChatByDrag(std::wstring from, SessionInfo session, std::wst
         !std::ranges::any_of(dest->sessions, [&](const SessionInfo& chat) { return ChatOrderId(chat) == id; })) {
         return;  // it stayed; MoveChat said why
     }
-    std::vector<std::string> ids;
-    std::vector<std::string> rest;
-    for (const SessionInfo& chat : dest->sessions) {
-        const std::string one = ChatOrderId(chat);
-        if (one.empty() || one == id) {
-            continue;
-        }
-        (IsDoomed(to, chat) ? rest : ids).push_back(one);
-    }
-    if (slot > ids.size()) {
-        slot = ids.size();
-    }
-    ids.insert(ids.begin() + static_cast<std::ptrdiff_t>(slot), id);
-    ids.insert(ids.end(), rest.begin(), rest.end());
-    SetChatOrder(to, std::move(ids));
+    SetChatOrder(to, DroppedOrder(dest->sessions, id, drop));
     if (const std::vector<std::string>* saved = SavedChatOrder(from)) {
         std::vector<std::string> left;
         for (const std::string& one : *saved) {
@@ -14852,6 +15956,7 @@ void ChatWindow::MoveChatByDrag(std::wstring from, SessionInfo session, std::wst
     }
     SaveSettings(settings_);
     RefreshSessions();
+    ShowDropped(to, id);
     hover_ = HitTest(mouse_.x, mouse_.y);
     Refresh();
 }
@@ -14878,10 +15983,10 @@ void ChatWindow::FinishListGrab() {
         return;
     }
     if (grab.into && *grab.into < rows_.size()) {
-        const std::wstring to = projects_[rows_[*grab.into].project].folder;
-        const std::wstring from = projects_[rows_[self].project].folder;
-        if (to != from && !IsArchive(to)) {
-            MoveChatByDrag(from, *session, to, grab.slot);
+        const std::wstring to = RowFolder(*grab.into);
+        const std::wstring from = RowFolder(self);
+        if (to != from && !to.empty() && !IsArchive(to)) {
+            MoveChatByDrag(from, *session, to, PlaceOfDrop(ChatPeers(rows_[*grab.into].project), grab.slot));
             return;
         }
     }
@@ -15130,12 +16235,12 @@ void ChatWindow::RestoreFromArchive(const std::string& id) {
     RevealOpened();
 }
 
-void ChatWindow::PurgeFromArchive(const std::string& id, bool force) {
+bool ChatWindow::PurgeFromArchive(const std::string& id, bool force) {
     if (!PurgeArchivedChat(id, force)) {
         Flash(force ? L"Не удалось стереть чат из архива"
                     : L"В разборе этого чата нет. Можно «Всё равно стереть».",
               4000);
-        return;
+        return false;
     }
     if (readingArchive_ && *readingArchive_ == id) {
         ResetChat();
@@ -15146,6 +16251,7 @@ void ChatWindow::PurgeFromArchive(const std::string& id, bool force) {
     hover_ = HitTest(mouse_.x, mouse_.y);
     Refresh();
     Flash(L"Чат стёрт из архива", 3000);
+    return true;
 }
 
 // One ordinary turn of the chosen model. It writes the digest and deletes nothing; the user sees the question
@@ -15715,6 +16821,7 @@ void ChatWindow::ResetChat() {
         readingArchive_.reset();
         if (input_ != nullptr) {
             SendMessageW(input_, EM_SETREADONLY, FALSE, 0);
+            InvalidateRect(input_, nullptr, TRUE);  // the hint said "read only"
         }
     }
     sessionId_.clear();

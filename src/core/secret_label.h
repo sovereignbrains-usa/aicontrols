@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
@@ -17,9 +18,9 @@ namespace aic {
 // token is whose, which one leaked: that is theirs, in %APPDATA%\AIControls\secret-labels.json (SecretLabels),
 // not in a public repository (03.12.2026: two servers' addresses and their names were here).
 struct SecretFace {
-    int group = 9;
-    int rank = 100;
-    std::string heading = "Другое";
+    int group = 1;
+    int rank = 50;
+    std::string heading = "Ключи и токены";
     std::string title;
     std::string hint;
     bool leaked = false;
@@ -41,6 +42,38 @@ inline std::string SecretKey(std::string_view name) {
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
     return key;
+}
+
+// "ssh -p 2222 root@host", the way a hosting's letter gives it, is "root@host:2222". A plain address stays as it is,
+// and so does a command with anything else in it: it is no server's name then, and the form says so.
+inline std::string ServerFromCommand(std::string_view typed) {
+    std::string target;
+    std::string port;
+    bool portNext = false;
+    for (std::string_view rest = typed; !rest.empty();) {
+        const size_t space = rest.find(' ');
+        const std::string_view word = rest.substr(0, space);
+        rest.remove_prefix(space == std::string_view::npos ? rest.size() : space + 1);
+        if (word.empty() || (word == "ssh" && target.empty() && port.empty() && !portNext)) {
+            continue;
+        }
+        if (portNext) {
+            port = word;
+            portNext = false;
+        } else if (word == "-p" && port.empty()) {
+            portNext = true;
+        } else if (word.starts_with("-p") && port.empty()) {
+            port = word.substr(2);
+        } else if (!word.starts_with('-') && target.empty()) {
+            target = word;
+        } else {
+            return std::string(typed);
+        }
+    }
+    if (target.empty() || portNext) {
+        return std::string(typed);
+    }
+    return port.empty() || port == "22" ? target : target + ":" + port;
 }
 
 using SecretLabels = std::map<std::string, SecretLabel>;  // by SecretKey(name)
@@ -124,89 +157,164 @@ inline std::string SecretHost(std::string_view sshName) {
     return host;
 }
 
-inline SecretFace Face(int group, int rank, std::string heading, std::string title, std::string hint, bool leaked = false) {
+inline SecretFace Face(int group, int rank, std::string title, std::string hint) {
+    static constexpr std::string_view kHeadings[] = {"Серверы", "Ключи и токены", "Подписки"};
     SecretFace face;
     face.group = group;
     face.rank = rank;
-    face.heading = std::move(heading);
+    face.heading = kHeadings[group];
     face.title = std::move(title);
     face.hint = std::move(hint);
-    face.leaked = leaked;
     return face;
 }
 
-// The panel's groups, in this order. A heading of one's own goes after them and before «Другое».
+// The panel's groups, in this order: servers, keys and tokens, subscriptions. A heading of one's own goes after them
+// and before «Другое». Every service had a group of its own once, mostly of one row: a label that names such a group
+// means the keys.
 inline int SecretGroup(std::string_view heading) {
-    static constexpr std::string_view kHeadings[] = {"Серверы", "Ключи SSH", "Подписки", "GitHub",
-                                                     "Google Drive", "Cloudflare", "Groq", "Дом"};
-    for (size_t i = 0; i < std::size(kHeadings); ++i) {
-        if (heading == kHeadings[i]) {
-            return static_cast<int>(i);
+    if (heading == "Серверы") {
+        return 0;
+    }
+    for (const std::string_view keys :
+         {"Ключи и токены", "Ключи SSH", "GitHub", "Google Drive", "Cloudflare", "Groq", "Дом"}) {
+        if (heading == keys) {
+            return 1;
         }
+    }
+    if (heading == "Подписки") {
+        return 2;
     }
     return heading == "Другое" ? 9 : 8;
 }
 
-// What the name alone says, before anyone's labels.
+// What the name alone says, before anyone's labels. The hint is what tells two alike apart: a server's address, and
+// for the rest the stored name, which is what a command asks for.
 inline SecretFace DescribeSecretKind(std::string_view name) {
+    const std::string stored(name);
     const std::string server = ServerSecretName(name);
     if (!server.empty() && server == name) {
-        return Face(0, 50, "Серверы", server.substr(4), "сервер");
-    }
-    if (SecretNameIs(name, "id_ed25519") || SecretNameIs(name, "id_rsa") || SecretNameIs(name, "id_ecdsa") ||
-        SecretNameIs(name, "SSH_KEY")) {
-        return Face(1, 0, "Ключи SSH", "Ключ серверов", std::string(name));
+        return Face(0, 50, server.substr(4), server.substr(4));
     }
     if (SecretNameIs(name, "WARP")) {
-        return Face(2, 0, "Подписки", "WARP", "ключ аккаунта");
+        return Face(2, 0, "WARP", "ключ аккаунта");
     }
     // NAME_SUB: a subscription link, called by what comes before _SUB.
     if (name.size() > 4 && SecretNameIs(name.substr(name.size() - 4), "_SUB")) {
-        return Face(2, 10, "Подписки", SecretKey(name.substr(0, name.size() - 4)), "ссылка подписки");
+        return Face(2, 10, stored.substr(0, stored.size() - 4), stored);
     }
-    if (SecretNameIs(name, "GITHUB")) {
-        return Face(3, 0, "GitHub", "Токен", "пуш и релизы");
-    }
-    if (SecretNameIs(name, "GITHUB_OAUTH_ID")) {
-        return Face(3, 1, "GitHub", "OAuth ID", "вход через браузер");
-    }
-    if (SecretNameIs(name, "GITHUB_OAUTH_SECRET")) {
-        return Face(3, 2, "GitHub", "OAuth секрет", "вход через браузер");
+    struct Known {
+        std::string_view name;
+        std::string_view title;
+        int rank;
+    };
+    static constexpr Known kKnown[] = {
+        {"GITHUB", "GitHub", 0},
+        {"GITHUB_OAUTH_ID", "GitHub: OAuth ID", 1},
+        {"GITHUB_OAUTH_SECRET", "GitHub: OAuth секрет", 2},
+        {"GDRIVE_CLIENT_ID", "Google Drive: Client ID", 10},
+        {"GDRIVE_CLIENT_SECRET", "Google Drive: Client secret", 11},
+        {"GDRIVE_REFRESH_TOKEN", "Google Drive: доступ", 12},
+        {"GROQ_API_KEY", "Groq", 30},
+        {"Groq", "Groq", 30},
+        {"GROC", "Groq", 30},
+        {"GEMINI_API_KEY", "Gemini", 31},
+        {"OPENROUTER_API_KEY", "OpenRouter", 32},
+        {"CEREBRAS_API_KEY", "Cerebras", 33},
+        {"MISTRAL_API_KEY", "Mistral", 34},
+        {"DEEPSEEK_API_KEY", "DeepSeek", 35},
+        {"DASHSCOPE_API_KEY", "Qwen", 36},
+        {"id_ed25519", "Ключ SSH", 40},
+        {"id_rsa", "Ключ SSH", 40},
+        {"id_ecdsa", "Ключ SSH", 40},
+        {"SSH_KEY", "Ключ SSH", 40},
+    };
+    for (const Known& known : kKnown) {
+        if (SecretNameIs(name, known.name)) {
+            return Face(1, known.rank, std::string(known.title), stored);
+        }
     }
     if (SecretNameHas(name, "GITHUB")) {
-        return Face(3, 50, "GitHub", std::string(name), "GitHub");
-    }
-    if (SecretNameIs(name, "GDRIVE_CLIENT_ID")) {
-        return Face(4, 0, "Google Drive", "Client ID", "приложение Диска");
-    }
-    if (SecretNameIs(name, "GDRIVE_CLIENT_SECRET")) {
-        return Face(4, 1, "Google Drive", "Client secret", "приложение Диска");
-    }
-    if (SecretNameIs(name, "GDRIVE_REFRESH_TOKEN")) {
-        return Face(4, 2, "Google Drive", "Доступ", "refresh token");
+        return Face(1, 5, "GitHub", stored);
     }
     if (SecretNameHas(name, "GDRIVE_")) {
-        return Face(4, 50, "Google Drive", std::string(name), "Google Drive");
+        return Face(1, 15, "Google Drive", stored);
     }
     if (SecretNameHas(name, "CLOUDFLARE")) {
-        return Face(5, 50, "Cloudflare", std::string(name), "Cloudflare");
+        return Face(1, 20, "Cloudflare", stored);
     }
-    if (SecretNameIs(name, "Groq") || SecretNameIs(name, "GROC")) {
-        return Face(6, 0, "Groq", "Groq", "голос Whisper");
-    }
-    // "<address> router": the address is the hint, whatever it is.
     if (SecretNameHas(name, "router")) {
-        std::string hint;
-        for (const char c : name) {
-            if (std::isdigit(static_cast<unsigned char>(c)) != 0 || c == '.' || c == ':') {
-                hint += c;
-            } else if (!hint.empty()) {
-                break;
-            }
-        }
-        return Face(7, 0, "Дом", "Роутер", hint.find('.') != std::string::npos ? hint : std::string(name));
+        return Face(1, 45, "Роутер", stored);
     }
-    return Face(9, 100, "Другое", std::string(name), {});
+    return Face(1, 50, stored, stored);
+}
+
+// What a pasted value is, by how its maker begins it: the name the tools look it up by, and whose it is in words.
+// Empty for anything else.
+struct SecretGuess {
+    std::string_view name;
+    std::string_view whose;  // after «Похоже на»
+};
+
+inline SecretGuess GuessSecret(std::string_view value) {
+    struct Sign {
+        std::string_view begins;
+        SecretGuess guess;
+    };
+    static constexpr Sign kSigns[] = {
+        {"ghp_", {"GITHUB", "токен GitHub"}},
+        {"gho_", {"GITHUB", "токен GitHub"}},
+        {"github_pat_", {"GITHUB", "токен GitHub"}},
+        {"gsk_", {"GROQ_API_KEY", "ключ Groq"}},
+        {"AIza", {"GEMINI_API_KEY", "ключ Gemini"}},
+        {"sk-or-", {"OPENROUTER_API_KEY", "ключ OpenRouter"}},
+        {"csk-", {"CEREBRAS_API_KEY", "ключ Cerebras"}},
+        {"vless://", {"HOME_SUB", "подписку"}},
+        {"vmess://", {"HOME_SUB", "подписку"}},
+        {"trojan://", {"HOME_SUB", "подписку"}},
+        {"ss://", {"HOME_SUB", "подписку"}},
+    };
+    for (const Sign& sign : kSigns) {
+        if (value.starts_with(sign.begins)) {
+            return sign.guess;
+        }
+    }
+    return {};
+}
+
+// secret-labels.json with the title one secret is shown under: `from` is the name it was stored by (the same as `to`
+// when it was not renamed), and its line goes over to `to` whole. An empty title takes the title out. Everything else
+// in the file stays as it was written. Nothing comes back for a file that is not such a file: it is not ours to spoil.
+inline std::optional<std::string> WithSecretTitle(std::string_view text, std::string_view from, std::string_view to,
+                                                  std::string_view title) {
+    using Ordered = nlohmann::ordered_json;
+    Ordered root = Ordered::object();
+    if (text.find_first_not_of(" \t\r\n") != std::string_view::npos) {
+        root = Ordered::parse(text, nullptr, false);
+        if (!root.is_object()) {
+            return std::nullopt;
+        }
+    }
+    Ordered line = Ordered::object();
+    Ordered kept = Ordered::object();
+    for (auto& [name, value] : root.items()) {
+        const std::string key = SecretKey(name);
+        if (key == SecretKey(from)) {
+            if (value.is_object()) {
+                line = value;
+            }
+        } else if (key != SecretKey(to)) {
+            kept[name] = value;
+        }
+    }
+    if (title.empty()) {
+        line.erase("title");
+    } else {
+        line["title"] = std::string(title);
+    }
+    if (!line.empty()) {
+        kept[std::string(to)] = std::move(line);
+    }
+    return kept.dump(2, ' ', false, Ordered::error_handler_t::replace) + "\n";
 }
 
 // The kind by the name, then the person's own label over it, field by field.
@@ -217,9 +325,9 @@ inline SecretFace DescribeSecret(std::string_view name, const SecretLabels& labe
         return face;
     }
     const SecretLabel& label = found->second;
-    if (!label.heading.empty() && label.heading != face.heading) {
-        face.heading = label.heading;
-        face.group = SecretGroup(label.heading);
+    if (const int group = SecretGroup(label.heading); !label.heading.empty() && (group != face.group || group == 8)) {
+        face.heading = group == 1 ? "Ключи и токены" : label.heading;
+        face.group = group;
         face.rank = 50;
     }
     if (!label.title.empty()) {

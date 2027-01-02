@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Левая панель: один список, секреты рядом</title>
+<style>
+  :root {
+    --window: #0e0e0f; --panel: #121213; --card: #18181a; --raised: #232327; --line: #2c2c31;
+    --text: #f2f4f8; --soft: #b6b8bd; --dim: #9c9ea4; --accent: #4c92ff; --danger: #f06060; --waiting: #e8b04c;
+    --claude: #d97757; --grok: #c8ccd4;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; background: var(--window); color: var(--text); font: 13.5px/1.35 Geist, "Segoe UI", sans-serif; overflow: hidden; }
+  button, input { font: inherit; color: inherit; }
+  button { background: none; border: 0; padding: 0; cursor: pointer; }
+  :focus-visible { outline: 1.5px solid var(--accent); outline-offset: -1.5px; }
+  svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+  .side { width: 290px; flex: none; display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); }
+  .top { padding: 8px 6px 6px; }
+  .find { flex: 1; min-width: 0; height: 30px; padding: 0 10px 0 32px; border: 1px solid transparent; border-radius: 8px; background: var(--raised); outline: 0; }
+  .find::placeholder, .in::placeholder { color: var(--dim); }
+  .find:focus { border-color: var(--accent); }
+  .findbox { position: relative; flex: 1; display: flex; min-width: 0; }
+  .findbox svg { position: absolute; left: 10px; top: 8px; color: var(--dim); pointer-events: none; }
+  .top .find { padding-left: 31px; background: transparent; cursor: pointer; }
+  .top .find::placeholder { color: var(--soft); }
+  .top .find:hover, .top .find:focus, .top .find:not(:placeholder-shown) { background: var(--raised); }
+  .top .find:focus { cursor: text; }
+  .top svg { color: var(--dim); }
+  .top .findbox svg { left: 9px; }
+
+  .list { flex: 1; overflow-y: auto; padding: 0 6px 10px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+  .label { display: flex; align-items: center; height: 30px; margin-top: 10px; padding: 0 4px 0 8px; color: var(--dim); font-size: 12px; }
+  .label:first-child { margin-top: 0; }
+  .label span { flex: 1; }
+  .row { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; margin: 2px 0; padding: 0 8px; border-radius: 8px; text-align: left; color: var(--soft); cursor: pointer; }
+  .row:hover, .row.on, .row.drop { background: var(--raised); color: var(--text); }
+  .row.on::before { content: ""; position: absolute; left: 2px; top: 7px; bottom: 7px; width: 3px; border-radius: 2px; background: var(--accent); }
+  .row.drop, .block.drop { box-shadow: inset 0 0 0 1px var(--accent); }
+  .block { margin-bottom: 8px; padding: 4px; border-radius: 10px; background: var(--card); }
+  .block .label { height: 28px; margin: 0; color: var(--text); font-weight: 600; }
+  .block .label i { padding-right: 4px; color: var(--dim); font-style: normal; font-weight: 400; }
+  .label .mark { flex: none; margin-right: 8px; color: var(--dim); }
+  .folds { cursor: pointer; }
+  .mini.fresh { color: var(--accent); }
+  .mini.fresh:hover { color: var(--text); }
+  .row .t { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .row .r { flex: none; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .head { color: var(--dim); font-weight: 600; }
+  .head.has { color: var(--text); }
+  .in-project { margin-left: 16px; width: calc(100% - 16px); }
+  .more { color: var(--dim); font-size: 12.5px; padding-left: 26px; }
+  .mini { width: 24px; height: 24px; flex: none; display: grid; place-items: center; border-radius: 6px; color: var(--dim); }
+  .mini:hover { background: var(--line); color: var(--text); }
+  .mini.bad:hover { color: var(--danger); }
+  .mini.quiet { display: none; }
+  .label:hover .quiet, .label:focus-within .quiet, .row:hover .quiet, .row:focus-visible .quiet, .row:focus-within .quiet { display: grid; }
+  .head:hover .quiet ~ .r, .head:focus-within .quiet ~ .r { display: none; }
+  .who { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--claude); }
+  .who.grok { background: var(--grok); }
+  .dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--accent); }
+  .dot.wait { background: var(--waiting); }
+  .dot.busy { animation: breathe 1.2s ease-in-out infinite; }
+  @keyframes breathe { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { .dot.busy { animation: none; } }
+  .none { padding: 8px; color: var(--dim); }
+
+  .foot { display: flex; align-items: center; gap: 2px; padding: 6px; border-top: 1px solid var(--line); }
+  .foot .acc { flex: 1; height: 34px; padding: 0 10px; border-radius: 8px; text-align: left; }
+  .foot .icon { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 8px; color: var(--dim); }
+  .foot .icon:hover, .foot .acc:hover, .foot .icon.on { background: var(--raised); color: var(--text); }
+
+  .secrets { width: 380px; flex: none; display: none; flex-direction: column; background: var(--window); border-right: 1px solid var(--line); }
+  .secrets.open { display: flex; }
+  .secrets h2 { flex: 1; margin: 0; font-size: 14px; font-weight: 600; }
+  .bar { display: flex; align-items: center; height: 46px; padding: 0 10px 0 16px; }
+  .tools { display: flex; gap: 6px; padding: 0 12px 8px; }
+  .add { height: 30px; padding: 0 12px; border-radius: 8px; background: var(--accent); font-weight: 600; white-space: nowrap; }
+  .add:hover { filter: brightness(1.1); }
+  .secrets .list { padding: 0 12px 16px; }
+  .secret { height: auto; min-height: 44px; padding: 5px 6px 5px 10px; }
+  .secret .t b { display: block; font-weight: 400; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+  .secret .t i { display: block; font-style: normal; font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
+  .secret .act { display: none; }
+  .secret:hover .act, .secret:focus-within .act { display: flex; }
+  .leak { color: var(--danger); font-size: 12px; }
+
+  .form { display: grid; gap: 8px; margin: 2px 0 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+  .kinds { display: flex; gap: 4px; padding: 3px; border-radius: 9px; background: var(--panel); }
+  .kinds button { flex: 1; height: 28px; border-radius: 7px; color: var(--dim); }
+  .kinds button.on { background: var(--line); color: var(--text); }
+  .field { display: grid; gap: 4px; font-size: 12px; color: var(--dim); }
+  .in { width: 100%; height: 32px; padding: 0 10px; border: 1px solid transparent; border-radius: 8px; outline: 0; background: var(--raised); color: var(--text); font-size: 13.5px; }
+  .in:focus { border-color: var(--accent); }
+  .pair { display: grid; grid-template-columns: 1fr 76px; gap: 8px; }
+  .eye { position: relative; }
+  .eye .in { padding-right: 38px; }
+  .eye .mini { position: absolute; right: 4px; top: 4px; }
+  .note { min-height: 17px; font-size: 12px; color: var(--dim); }
+  .ends { display: flex; gap: 8px; }
+  .ends button { height: 32px; padding: 0 14px; border-radius: 8px; background: var(--raised); }
+  .ends .go { flex: 1; background: var(--accent); font-weight: 600; }
+  .ends .go:disabled { background: var(--raised); color: var(--dim); cursor: default; }
+
+  .chat { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 24px; }
+  .try { max-width: 440px; }
+  .try h1 { margin: 0 0 12px; font-size: 17px; font-weight: 600; text-wrap: balance; }
+  .try p { margin: 0 0 9px; color: var(--soft); line-height: 1.5; }
+  .try code { padding: 1px 5px; border-radius: 5px; background: var(--raised); font: 12.5px Consolas, monospace; }
+  .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); display: none; gap: 14px; padding: 9px 14px; border-radius: 9px; background: var(--line); }
+  .toast.show { display: flex; }
+  .toast button { color: var(--accent); }
+  @media (max-width: 900px) { .secrets.open ~ .chat { display: none; } .secrets.open { flex: 1; width: auto; min-width: 0; } }
+  @media (max-width: 620px) { .side { width: 250px; } .chat { padding: 14px; } }
+</style>
+</head>
+<body>
+<aside class="side" aria-label="Чаты и проекты">
+  <div class="top">
+    <label class="findbox"><span id="lens"></span><input class="find" id="find" placeholder="Поиск" aria-label="Поиск по чатам, проектам и серверам"></label>
+  </div>
+  <div class="list" id="list"></div>
+  <div class="foot">
+    <button class="acc">Аккаунты</button>
+    <button class="icon" id="box" title="Архив"></button>
+    <button class="icon" id="bug" title="Журнал ошибок"></button>
+    <button class="icon" id="lock" title="Секреты"></button>
+  </div>
+</aside>
+
+<section class="secrets" id="secrets" aria-label="Секреты">
+  <div class="bar"><h2>Секреты</h2><button class="mini" id="close" title="Закрыть"></button></div>
+  <div class="tools">
+    <label class="findbox"><span id="lens2"></span><input class="find" id="sfind" placeholder="Найти секрет" aria-label="Найти секрет"></label>
+    <button class="add" id="add">Добавить</button>
+  </div>
+  <div class="list" id="slist"></div>
+</section>
+
+<section class="secrets" id="archive" aria-label="Архив">
+  <div class="bar"><h2>Архив</h2><button class="mini" id="close2" title="Закрыть"></button></div>
+  <div class="tools">
+    <label class="findbox"><span id="lens3"></span><input class="find" id="afind" placeholder="Найти в архиве" aria-label="Найти в архиве"></label>
+  </div>
+  <div class="list" id="alist"></div>
+</section>
+
+<main class="chat">
+  <div class="try">
+    <h1 id="title"></h1>
+    <p>Это макет, понажимай слева.</p>
+    <p>Карандаш в строке «Чаты» создаёт новый чат прямо под ней. Раздел сворачивается кликом по названию.</p>
+    <p>Перетащи чат из «Чатов» на проект или обратно.</p>
+    <p>Наведи на проект: появится плюс для нового чата в нём. На слове «Проекты» так же добавляется проект.</p>
+    <p>Нажми на сервер: откроется терминал.</p>
+    <p>Архив теперь внизу, первый значок справа от «Аккаунтов». Наведи в нём на чат: вернуть или стереть.</p>
+    <p>Открой секреты замком внизу, нажми «Добавить» и вставь что-нибудь вида <code>ghp_123</code> или <code>gsk_123</code>.</p>
+  </div>
+</main>
+<div class="toast" id="toast" role="status"><span></span><button hidden>Вернуть</button></div>
+
+<script>
+const ICON = {
+  back: '<svg width="14" height="14" viewBox="0 0 14 14"><path d="M5 2.500 2 5.500l3 3M2 5.500h6.500a3 3 0 0 1 0 6H5"/></svg>',
+  bubble: '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M4 2.5h8A1.5 1.5 0 0 1 13.5 4v5.500A1.5 1.5 0 0 1 12 11H7.500l-3 2.500V11H4a1.5 1.5 0 0 1-1.500-1.500V4A1.5 1.5 0 0 1 4 2.500z"/></svg>',
+  layers: '<svg width="16" height="16" viewBox="0 0 16 16"><path d="m8 2 6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3"/></svg>',
+  rack: '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M3.500 2.500h9a1 1 0 0 1 1 1V6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V3.500a1 1 0 0 1 1-1zM3.500 9h9a1 1 0 0 1 1 1v2.500a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1zM5.200 4.750h.01M5.200 11.250h.01"/></svg>',
+  pen: '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M7.500 3H4a1.500 1.500 0 0 0-1.500 1.500V12A1.500 1.500 0 0 0 4 13.500h7.500A1.500 1.500 0 0 0 13 12V8.500M6.500 9.500l.5-2L12.300 2.200l1.500 1.500L8.500 9z"/></svg>',
+  plus: '<svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 2v10M2 7h10"/></svg>',
+  lens: '<svg width="14" height="14" viewBox="0 0 14 14"><circle cx="6" cy="6" r="4.3"/><path d="m9.3 9.3 3 3"/></svg>',
+  open: '<svg width="10" height="10" viewBox="0 0 10 10"><path d="m1.5 3.5 3.5 3 3.5-3"/></svg>',
+  shut: '<svg width="10" height="10" viewBox="0 0 10 10"><path d="m3.5 1.5 3 3.5-3 3.5"/></svg>',
+  folder: '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M1.8 12V4.2c0-.7.5-1.2 1.2-1.2h3l1.6 1.8H13c.7 0 1.2.5 1.2 1.2v6c0 .6-.5 1-1 1H2.800c-.6 0-1-.4-1-1Z"/></svg>',
+  box: '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M2 5.500h12v7.300H2zM1.500 3h13v2.500h-13zM6.500 8.300h3"/></svg>',
+  term: '<svg width="16" height="16" viewBox="0 0 16 16"><path d="m3 4.500 3.500 3.500L3 11.500M8.500 11.500H13"/></svg>',
+  lock: '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M4.700 7V5a3.300 3.300 0 0 1 6.600 0v2M3 7h10v7H3zM8 10v1.500"/></svg>',
+  bug: '<svg width="16" height="16" viewBox="0 0 16 16"><ellipse cx="8" cy="9" rx="3.300" ry="4.500"/><path d="M8 5v8M4.700 7.500 2 6M4.700 10H1.800M5 12l-2.300 1.700M11.300 7.500 14 6M11.300 10h2.900M11 12l2.300 1.700M6.500 4.500 5.500 2.500M9.500 4.500l1-2"/></svg>',
+  cross: '<svg width="14" height="14" viewBox="0 0 14 14"><path d="m3 3 8 8M11 3l-8 8"/></svg>',
+  copy: '<svg width="14" height="14" viewBox="0 0 14 14"><path d="M5 5h7v7H5zM9 2.500H2.500V9"/></svg>',
+  bin: '<svg width="14" height="14" viewBox="0 0 14 14"><path d="M2 4h10M5.500 4V2.300h3V4M3.300 4l.6 8h6.200l.6-8"/></svg>',
+  eye: '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M1.500 8S4 4 8 4s6.500 4 6.500 4S12 12 8 12 1.500 8 1.500 8Z"/><circle cx="8" cy="8" r="1.700"/></svg>',
+};
+const $ = id => document.getElementById(id);
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === 'icon') el.innerHTML = ICON[value];
+    else if (key === 'class') el.className = value;
+    else if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+    else if (value === true) el.setAttribute(key, '');
+    else if (value !== false && value != null) el.setAttribute(key, value);
+  }
+  el.append(...kids.filter(kid => kid != null));
+  return el;
+}
+const icon = name => h('span', { icon: name });
+
+let nextId = 1;
+const chat = (t, age, more = {}) => ({ id: nextId++, t, age, ...more });
+const LIMIT = 4;
+const places = [
+  { name: 'aicontrols', open: true, chats: [
+    chat('Левая панель удобнее', 'сейчас'), chat('Закладки в браузере', '16 мин', { dot: 'busy' }), chat('Вход в своём браузере', '2 ч'),
+    chat('Список моделей Grok', '1 д', { grok: true }), chat('Журнал ошибок', '3 д'), chat('Сборка установщика', '5 д'), chat('Голосовой ввод', '8 д') ] },
+  { name: 'shop-bot', open: true, chats: [chat('Оплата не доходит', '44 мин', { dot: 'wait' }), chat('Тексты кнопок', '1 д', { grok: true })] },
+  { name: 'site', open: false, chats: [chat('Главная страница', '2 ч'), chat('Перенос на домен', '5 ч'), chat('Шрифты', '21 ч')] },
+];
+const general = { name: '', general: true, open: true, chats: [
+  chat('Как выбрать монитор', '1 ч'), chat('Письмо арендодателю', '4 ч', { grok: true }), chat('Рецепт на ужин', '1 д'), chat('Разбор договора', '6 д') ] };
+let current = places[0].chats[0].id;
+let archived = [
+  chat('Старая тема окна', '12 д', { from: places[0] }), chat('Первый набросок бота', '20 д', { from: places[1], grok: true }), chat('Куда поехать в мае', '1 мес', { from: general }),
+];
+let dragged = null;
+let serversOpen = true;
+let secrets = [
+  { name: 'ssh root@203.0.113.10', title: 'Прод', hint: 'root@203.0.113.10', group: 'Серверы' },
+  { name: 'ssh admin@203.0.113.24', title: 'Тестовый', hint: 'admin@203.0.113.24, вход по ключу', group: 'Серверы' },
+  { name: 'GITHUB', title: 'GitHub', hint: 'GITHUB', group: 'Ключи и токены' },
+  { name: 'GROQ_API_KEY', title: 'Groq', hint: 'GROQ_API_KEY', group: 'Ключи и токены' },
+  { name: 'OLD_TOKEN', title: 'OLD_TOKEN', hint: '', group: 'Ключи и токены', leaked: true },
+  { name: 'HOME_SUB', title: 'home', hint: 'HOME_SUB', group: 'Подписки' },
+];
+const GROUPS = ['Серверы', 'Ключи и токены', 'Подписки'];
+const isServer = secret => secret.name.startsWith('ssh ');
+
+let toastTimer = 0;
+function toast(text, undo) {
+  const [label, button] = $('toast').children;
+  label.textContent = text;
+  button.hidden = !undo;
+  button.onclick = () => { $('toast').classList.remove('show'); undo(); };
+  $('toast').classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').classList.remove('show'), undo ? 6000 : 2600);
+}
+
+// A row that holds its own small buttons cannot be a <button>: it acts as one.
+function rowBox(cls, act, ...kids) {
+  return h('div', { class: 'row ' + cls, role: 'button', tabindex: 0, onclick: act,
+    onkeydown: e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); act(); } } }, ...kids);
+}
+const small = (name, title, act, cls = '') =>
+  h('button', { class: 'mini ' + cls, title, 'aria-label': title, icon: name, onclick: e => { e.stopPropagation(); act(); } });
+
+function chatRow(place, item) {
+  const row = rowBox((item.id === current ? 'on ' : '') + (place.general ? '' : 'in-project'), () => { current = item.id; paint(); },
+    h('span', { class: 'who' + (item.grok ? ' grok' : '') }), h('span', { class: 't' }, item.t),
+    item.dot ? h('span', { class: 'dot ' + item.dot, title: item.dot === 'wait' ? 'Ждёт твоего ответа' : 'Отвечает' }) : h('span', { class: 'r' }, item.age));
+  row.draggable = true;
+  row.addEventListener('dragstart', e => { dragged = { place, item }; e.dataTransfer.setData('text/plain', item.t); });
+  row.addEventListener('dragend', () => { dragged = null; });
+  return row;
+}
+function takesChats(el, place) {
+  el.addEventListener('dragover', e => { if (dragged && dragged.place !== place) { e.preventDefault(); el.classList.add('drop'); } });
+  el.addEventListener('dragleave', e => { if (!el.contains(e.relatedTarget)) el.classList.remove('drop'); });
+  el.addEventListener('drop', e => {
+    e.preventDefault();
+    if (!dragged) return;
+    const { place: from, item } = dragged;
+    from.chats = from.chats.filter(other => other !== item);
+    place.chats.unshift(item);
+    place.open = true;
+    dragged = null;
+    paint();
+    toast(place.general ? 'Чат теперь без проекта' : 'Чат теперь в проекте ' + place.name);
+  });
+  return el;
+}
+function newChat(place) {
+  const item = chat('Новый чат', 'сейчас');
+  place.chats.unshift(item);
+  place.open = true;
+  current = item.id;
+  $('find').value = '';
+  paint();
+}
+function chatRows(place, query) {
+  const named = query && place.name.toLowerCase().includes(query);
+  const found = place.chats.filter(item => !query || named || item.t.toLowerCase().includes(query));
+  if (query || place.all || found.length <= LIMIT + 1) return found.map(item => chatRow(place, item));
+  const shown = found.filter((item, i) => i < LIMIT || item.id === current);
+  return [...shown.map(item => chatRow(place, item)),
+    h('button', { class: 'row more ' + (place.general ? '' : 'in-project'), onclick: () => { place.all = true; paint(); } }, 'Ещё ' + (found.length - shown.length))];
+}
+function openTerminal(secret) { toast('Терминал: ' + secret.name); }
+
+// A section on its own ground. `fold`: its name opens and closes it; the mark is in sight only while it is closed.
+function block(mark, name, rows, { fold, open = true, count, button } = {}) {
+  const title = h('div', { class: 'label' + (fold ? ' folds' : '') }, h('span', { class: 'mark', icon: mark }), h('span', {}, name),
+    open || !count ? null : h('i', {}, String(count)),
+    fold ? small(open ? 'open' : 'shut', open ? 'Свернуть' : 'Развернуть', fold, open ? 'quiet' : '') : null, button || null);
+  if (fold) title.addEventListener('click', fold);
+  return h('section', { class: 'block', 'aria-label': name }, title, ...rows);
+}
+function paint() {
+  const query = $('find').value.trim().toLowerCase();
+  const out = [];
+  const loose = chatRows(general, query);
+  if (!query || loose.length) {
+    const open = query || general.open;
+    out.push(takesChats(block('bubble', 'Чаты', open ? loose : [],
+      { button: small('pen', 'Новый чат без проекта (Ctrl+N)', () => newChat(general), 'fresh'), open, count: general.chats.length, fold: () => { general.open = !general.open; paint(); } }), general));
+  }
+  const projects = places.map(place => ({ place, rows: chatRows(place, query) }))
+    .filter(({ place, rows }) => !query || rows.length || place.name.toLowerCase().includes(query));
+  const folders = [];
+  for (const { place, rows } of projects) {
+    const open = query || place.open;
+    const signal = !open && place.chats.find(item => item.dot);
+    const head = rowBox('head' + (place.chats.some(item => item.id === current) ? ' has' : ''), () => { place.open = !place.open; paint(); },
+      icon(open ? 'open' : 'shut'), icon('folder'), h('span', { class: 't' }, place.name),
+      signal ? h('span', { class: 'dot ' + signal.dot }) : null,
+      small('plus', 'Новый чат в ' + place.name, () => newChat(place), 'quiet'),
+      open ? null : h('span', { class: 'r' }, String(place.chats.length)));
+    folders.push(takesChats(head, place));
+    if (open) folders.push(...rows);
+  }
+  if (!query || folders.length) {
+    out.push(block('layers', 'Проекты', folders, { button: small('plus', 'Добавить проект: папка или репозиторий GitHub',
+      () => toast('Здесь выбор папки или репозитория GitHub'), 'quiet') }));
+  }
+  const servers = secrets.filter(isServer).filter(s => !query || (s.title + s.hint).toLowerCase().includes(query));
+  if (servers.length) {
+    const open = query || serversOpen;
+    out.push(block('rack', 'Серверы', open ? servers.map(s => rowBox('', () => openTerminal(s), icon('term'), h('span', { class: 't', title: s.hint }, s.title))) : [],
+      { open, count: servers.length, fold: () => { serversOpen = !serversOpen; paint(); } }));
+  }
+  const old = query ? archived.filter(item => item.t.toLowerCase().includes(query)) : [];  // the archive is in the list only when searched
+  if (old.length) {
+    out.push(block('box', 'Архив', old.map(item => rowBox(item.id === current ? 'on' : '', () => { current = item.id; paint(); },
+      h('span', { class: 'who' + (item.grok ? ' grok' : '') }), h('span', { class: 't' }, item.t), h('span', { class: 'r' }, item.from.name || item.age)))));
+  }
+  if (!out.length) out.push(h('div', { class: 'none' }, 'Ничего не найдено'));
+  $('list').replaceChildren(...out);
+  const open = [general, ...places].flatMap(place => place.chats).find(item => item.id === current);
+  const read = archived.find(item => item.id === current);
+  $('title').textContent = open ? open.t : read ? read.t + ' (архив, только чтение)' : 'Новый чат';
+  if (columnOpen('archive')) paintArchive();
+}
+// What a pasted value says about itself: the service, and the name the tools look it up by.
+const KNOWN = [
+  [/^(ghp_|gho_|github_pat_)/, 'GitHub', 'GITHUB'], [/^gsk_/, 'Groq', 'GROQ_API_KEY'], [/^AIza/, 'Gemini', 'GEMINI_API_KEY'],
+  [/^sk-or-/, 'OpenRouter', 'OPENROUTER_API_KEY'], [/^csk-/, 'Cerebras', 'CEREBRAS_API_KEY'], [/^(vless|vmess|trojan|ss):\/\//, 'подписку', 'HOME_SUB'],
+];
+let form = null;  // null, or { kind, editing }
+
+function secretField(label, value = '', hint = '') {
+  const input = h('input', { class: 'in', type: 'password', placeholder: hint, autocomplete: 'off', 'aria-label': label });
+  input.value = value;
+  const box = h('div', { class: 'field' }, label, h('div', { class: 'eye' }, input,
+    small('eye', 'Показать', () => { input.type = input.type === 'password' ? 'text' : 'password'; })));
+  return { input, box };
+}
+function textField(label, value = '', hint = '') {
+  const input = h('input', { class: 'in', placeholder: hint, autocomplete: 'off', spellcheck: 'false', 'aria-label': label });
+  input.value = value;
+  return { input, box: h('div', { class: 'field' }, label, input) };
+}
+function secretForm() {
+  const { kind, editing } = form;
+  const go = h('button', { class: 'go' }, editing ? 'Сохранить' : 'Добавить');
+  const note = h('div', { class: 'note' });
+  const box = h('div', { class: 'form' });
+  if (!editing) {
+    box.append(h('div', { class: 'kinds' }, ...[['token', 'Ключ или токен'], ['server', 'Сервер']].map(([id, name]) =>
+      h('button', { class: kind === id ? 'on' : '', onclick: () => { form = { kind: id }; paintSecrets(); } }, name))));
+  }
+  let read;
+  if (kind === 'server') {
+    const parts = editing ? editing.name.slice(4).match(/^(.*?)(?::(\d+))?$/) : [];
+    const title = textField('Как называть в списке', editing ? editing.title : '', 'Прод');
+    const at = textField('Адрес', parts[1] || '', 'root@203.0.113.10');
+    const port = textField('Порт', parts[2] || '', '22');
+    const pass = secretField('Пароль', '', editing ? 'оставить прежний' : 'пусто: вход по ключу');
+    box.append(title.box, h('div', { class: 'pair' }, at.box, port.box), pass.box);
+    read = () => {
+      const address = at.input.value.trim();
+      const ok = /^[^@\s]+@[^@\s]+$/.test(address);
+      note.textContent = address && !ok ? 'Нужно пользователь@адрес' : '';
+      const name = 'ssh ' + address + (port.input.value.trim() && port.input.value.trim() !== '22' ? ':' + port.input.value.trim() : '');
+      return ok && { name, title: title.input.value.trim() || address, hint: address, group: 'Серверы' };
+    };
+  } else {
+    const value = secretField('Значение', '', editing ? 'оставить прежнее' : 'вставь сюда');
+    const name = textField('Имя', editing ? editing.name : '', 'подставится само, если узнаю');
+    let typed = !!editing;
+    name.input.addEventListener('input', () => { typed = name.input.value !== ''; });
+    box.append(value.box, name.box);
+    read = () => {
+      const known = KNOWN.find(([shape]) => shape.test(value.input.value.trim()));
+      if (!typed) name.input.value = known ? known[2] : '';
+      const key = name.input.value.trim();
+      const taken = key && (!editing || editing.name !== key) && secrets.some(s => s.name === key);
+      note.textContent = taken ? key + ' уже есть: значение заменится' : known ? 'Похоже на ' + known[1] : '';
+      go.textContent = editing ? 'Сохранить' : taken ? 'Заменить' : 'Добавить';
+      const sub = /_SUB$/i.test(key);
+      return key && (editing || value.input.value.trim()) && { name: key, title: known && !sub ? known[1] : sub ? key.slice(0, -4).toLowerCase() : editing ? editing.title : key,
+        hint: key, group: sub ? 'Подписки' : 'Ключи и токены' };
+    };
+  }
+  const check = () => { go.disabled = !read(); };
+  box.addEventListener('input', check);
+  const save = () => {
+    const made = read();
+    if (!made) return;
+    const at = secrets.findIndex(s => s === editing || s.name === made.name);
+    secrets = secrets.filter(s => s !== editing && s.name !== made.name);
+    secrets.splice(at < 0 ? secrets.length : at, 0, made);
+    form = null;
+    paintSecrets(); paint();
+    toast(at < 0 ? 'Секрет добавлен' : 'Секрет обновлён');
+  };
+  go.addEventListener('click', save);
+  box.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target.tagName === 'INPUT') save();
+    if (e.key === 'Escape') { form = null; paintSecrets(); }
+  });
+  box.append(note, h('div', { class: 'ends' }, go, h('button', { onclick: () => { form = null; paintSecrets(); } }, 'Отмена')));
+  check();
+  return box;
+}
+function secretRow(secret) {
+  if (form && form.editing === secret) return secretForm();
+  return rowBox('secret', () => { form = { kind: isServer(secret) ? 'server' : 'token', editing: secret }; paintSecrets(); },
+    h('span', { class: 't' }, h('b', {}, secret.title), secret.hint && secret.hint !== secret.title ? h('i', {}, secret.hint) : null),
+    secret.leaked ? h('span', { class: 'leak' }, 'утёк, замени') : null,
+    h('span', { class: 'act' },
+      isServer(secret) ? small('term', 'Открыть терминал', () => openTerminal(secret)) : null,
+      small('copy', 'Скопировать имя', () => { navigator.clipboard?.writeText(secret.name).catch(() => {}); toast('Имя скопировано: ' + secret.name); }),
+      small('bin', 'Удалить', () => {
+        const before = secrets;
+        secrets = secrets.filter(other => other !== secret);
+        paintSecrets(); paint();
+        toast(secret.title + ' удалён', () => { secrets = before; paintSecrets(); paint(); });
+      }, 'bad')));
+}
+function paintSecrets() {
+  const query = $('sfind').value.trim().toLowerCase();
+  const out = form && !form.editing ? [secretForm()] : [];
+  for (const group of GROUPS) {
+    const found = secrets.filter(s => s.group === group && (s.name + s.title + s.hint).toLowerCase().includes(query));
+    if (found.length) out.push(h('div', { class: 'label' }, h('span', {}, group)), ...found.map(secretRow));
+  }
+  if (!out.length) out.push(h('div', { class: 'none' }, query ? 'Ничего не найдено' : 'Секретов пока нет'));
+  $('slist').replaceChildren(...out);
+  $('slist').querySelector('.form input')?.focus();
+}
+function archivedRow(item) {
+  return rowBox('secret' + (item.id === current ? ' on' : ''), () => { current = item.id; paint(); },
+    h('span', { class: 'who' + (item.grok ? ' grok' : '') }),
+    h('span', { class: 't' }, h('b', {}, item.t), h('i', {}, (item.from.name || 'Без проекта') + ', ' + item.age)),
+    h('span', { class: 'act' },
+      small('back', 'Вернуть в чаты', () => {
+        archived = archived.filter(other => other !== item);
+        item.from.chats.unshift(item);
+        item.from.open = true;
+        current = item.id;
+        paint();
+        toast(item.from.general ? 'Чат снова в «Чатах»' : 'Чат снова в проекте ' + item.from.name);
+      }),
+      small('bin', 'Стереть насовсем', () => {
+        const before = archived;
+        archived = archived.filter(other => other !== item);
+        paint();
+        toast('Чат стёрт', () => { archived = before; paint(); });
+      }, 'bad')));
+}
+function paintArchive() {
+  const query = $('afind').value.trim().toLowerCase();
+  const found = archived.filter(item => (item.t + item.from.name).toLowerCase().includes(query));
+  $('alist').replaceChildren(...(found.length ? found.map(archivedRow)
+    : [h('div', { class: 'none' }, query ? 'Ничего не найдено' : 'Пусто. Сюда попадают удалённые чаты.')]));
+}
+// The column beside the list: the secrets, the archive, or neither.
+function showColumn(name) {
+  form = null;
+  for (const [id, button, field, draw] of [['secrets', 'lock', 'sfind', paintSecrets], ['archive', 'box', 'afind', paintArchive]]) {
+    const open = id === name;
+    $(id).classList.toggle('open', open);
+    $(button).classList.toggle('on', open);
+    $(field).value = '';
+    if (open) { draw(); $(field).focus(); }
+  }
+}
+const columnOpen = id => $(id).classList.contains('open');
+for (const [id, name] of [['lens', 'lens'], ['lens2', 'lens'], ['lens3', 'lens'], ['box', 'box'], ['close2', 'cross'], ['bug', 'bug'], ['lock', 'lock'], ['close', 'cross']]) $(id).innerHTML = ICON[name];
+$('find').oninput = paint;
+$('sfind').oninput = paintSecrets;
+$('bug').onclick = () => toast('Журнал ошибок остаётся как есть');
+$('lock').onclick = () => showColumn(columnOpen('secrets') ? null : 'secrets');
+$('box').onclick = () => showColumn(columnOpen('archive') ? null : 'archive');
+$('close').onclick = $('close2').onclick = () => showColumn(null);
+$('afind').oninput = paintArchive;
+$('add').onclick = () => { form = { kind: 'token' }; paintSecrets(); $('slist').scrollTop = 0; };
+paint();
+</script>
+</body>
+</html>
